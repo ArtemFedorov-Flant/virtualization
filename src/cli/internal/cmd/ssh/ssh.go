@@ -33,15 +33,14 @@ import (
 )
 
 const (
-	KnownHostsFileName                              = "d8virtualization_known_hosts"
 	portFlag, portFlagShort                         = "port", "p"
 	usernameFlag, usernameFlagShort                 = "username", "l"
 	IdentityFilePathFlag, identityFilePathFlagShort = "identity-file", "i"
 	knownHostsFilePathFlag                          = "known-hosts"
 	commandToExecute, commandToExecuteShort         = "command", "c"
-	additionalOpts, additionalOptsShort             = "local-ssh-opts", "t"
+	additionalOpts, additionalOptsShort             = "ssh-opts", "t"
+	additionalLocalOpts                             = "local-ssh-opts"
 	wrapLocalSSHFlag                                = "local-ssh"
-	wrapLocalSSHDefault                             = false
 )
 
 type SSH struct {
@@ -50,28 +49,32 @@ type SSH struct {
 }
 
 type SSHOptions struct {
-	SSHPort                   int
-	SSHUsername               string
-	IdentityFilePath          string
-	IdentityFilePathProvided  bool
-	KnownHostsFilePath        string
-	KnownHostsFilePathDefault string
-	AdditionalSSHLocalOptions []string
-	WrapLocalSSH              bool
-	LocalClientName           string
+	SSHPort                    int
+	SSHUsername                string
+	IdentityFilePath           string
+	IdentityFilePathProvided   bool
+	KnownHostsFilePath         string
+	KnownHostsFilePathDefault  string
+	KnownHostsFilePathProvided bool
+	AdditionalSSHOptions       []string
+	AdditionalSSHLocalOptions  []string
+	WrapLocalSSH               bool
+	LocalClientName            string
 }
 
 func DefaultSSHOptions() SSHOptions {
 	options := SSHOptions{
-		SSHPort:                   22,
-		SSHUsername:               defaultUsername(),
-		IdentityFilePath:          filepath.Join("~", ".ssh", "id_rsa"),
-		IdentityFilePathProvided:  false,
-		KnownHostsFilePath:        "",
-		KnownHostsFilePathDefault: filepath.Join("~", ".ssh", KnownHostsFileName),
-		AdditionalSSHLocalOptions: []string{},
-		WrapLocalSSH:              wrapLocalSSHDefault,
-		LocalClientName:           "ssh",
+		SSHPort:                    22,
+		SSHUsername:                defaultUsername(),
+		IdentityFilePath:           filepath.Join("~", ".ssh", "id_rsa"),
+		IdentityFilePathProvided:   false,
+		KnownHostsFilePath:         "",
+		KnownHostsFilePathDefault:  "",
+		KnownHostsFilePathProvided: false,
+		AdditionalSSHOptions:       []string{},
+		AdditionalSSHLocalOptions:  []string{},
+		WrapLocalSSH:               false,
+		LocalClientName:            "ssh",
 	}
 
 	return options
@@ -146,9 +149,9 @@ func NewCommand() *cobra.Command {
 
 func AddCommonSSHFlags(flagset *pflag.FlagSet, opts *SSHOptions) {
 	flagset.StringVarP(&opts.IdentityFilePath, IdentityFilePathFlag, identityFilePathFlagShort, opts.IdentityFilePath,
-		"Specify a path to a private key used for authenticating to the server; If not provided, the client will try to use the local ssh-agent at $SSH_AUTH_SOCK")
+		"Specify a path to a private key passed to the local SSH/SCP client as -i; If not provided, OpenSSH default identity selection applies")
 	flagset.StringVar(&opts.KnownHostsFilePath, knownHostsFilePathFlag, opts.KnownHostsFilePathDefault,
-		"Set a path to the known_hosts file.")
+		"Set a path to the known_hosts file passed to the local SSH/SCP client as UserKnownHostsFile.")
 	flagset.IntVarP(&opts.SSHPort, portFlag, portFlagShort, opts.SSHPort,
 		`Specify a port to connect to`)
 
@@ -161,7 +164,7 @@ func (o *SSH) Run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	client, defaultNamespace, _, err := clientconfig.ClientAndNamespaceFromContext(cmd.Context())
+	_, defaultNamespace, _, err := clientconfig.ClientAndNamespaceFromContext(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -170,16 +173,15 @@ func (o *SSH) Run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if o.options.WrapLocalSSH {
-		clientArgs := o.buildSSHTarget(namespace, name)
-		return RunLocalClient(cmd, namespace, name, &o.options, clientArgs)
-	}
+	WarnDeprecatedSSHFlags(cmd)
 
-	return o.nativeSSH(namespace, name, client)
+	clientArgs := o.buildSSHTarget(namespace, name)
+	return RunLocalClient(cmd, namespace, name, &o.options, clientArgs)
 }
 
 func PrepareCommand(cmd *cobra.Command, defaultNamespace string, opts *SSHOptions, args []string) (namespace, name string, err error) {
 	opts.IdentityFilePathProvided = cmd.Flags().Changed(IdentityFilePathFlag)
+	opts.KnownHostsFilePathProvided = cmd.Flags().Changed(knownHostsFilePathFlag)
 	var targetUsername string
 	namespace, name, targetUsername, err = templates.ParseSSHTarget(args[0])
 	if err != nil {
@@ -209,17 +211,12 @@ func usage() string {
   # Run command instead of opening shell:
   {{ProgramName}} ssh -n vms user@myvm -%s 'ls -la /'
 
-  # Connect using the local ssh binary found in $PATH:
-  {{ProgramName}} ssh --%s=true user@myvm
-
   # Specify additional options for local ssh:
-  {{ProgramName}} ssh user@myvm --%s=true --%s='-o StrictHostKeyChecking=no' --%s='-o UserKnownHostsFile=/dev/null'
+  {{ProgramName}} ssh user@myvm --%s='-o StrictHostKeyChecking=no' --%s='-o UserKnownHostsFile=/dev/null'
 `,
 		usernameFlag,
 		identityFilePathFlagShort,
 		commandToExecuteShort,
-		wrapLocalSSHFlag,
-		wrapLocalSSHFlag,
 		additionalOpts,
 		additionalOpts,
 	)

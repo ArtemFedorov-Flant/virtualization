@@ -100,10 +100,10 @@ func (v D8VirtualizationCMD) SSHCommand(vmName, command string, opts SSHOptions)
 		timeout = opts.Timeout
 	}
 
-	localSSHOpts := "--local-ssh-opts='-o StrictHostKeyChecking=no' --local-ssh-opts='-o UserKnownHostsFile=/dev/null' --local-ssh-opts='-o LogLevel=ERROR'"
-	localSSHOpts = fmt.Sprintf("%s --local-ssh-opts='-o ServerAliveInterval=15' --local-ssh-opts='-o ServerAliveCountMax=8' --local-ssh-opts='-o ConnectTimeout=10'", localSSHOpts)
+	sshOpts := "--ssh-opts='-o StrictHostKeyChecking=no' --ssh-opts='-o UserKnownHostsFile=/dev/null' --ssh-opts='-o LogLevel=ERROR'"
+	sshOpts = fmt.Sprintf("%s --ssh-opts='-o ServerAliveInterval=15' --ssh-opts='-o ServerAliveCountMax=8' --ssh-opts='-o ConnectTimeout=10'", sshOpts)
 
-	cmd := fmt.Sprintf("%s ssh %s -c '%s' --local-ssh=true %s", v.cmd, vmName, command, localSSHOpts)
+	cmd := fmt.Sprintf("%s ssh %s -c '%s' %s", v.cmd, vmName, command, sshOpts)
 	cmd = v.addNamespace(cmd, opts.Namespace)
 
 	if opts.Username != "" {
