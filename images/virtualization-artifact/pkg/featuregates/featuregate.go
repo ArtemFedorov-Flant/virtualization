@@ -32,6 +32,8 @@ const (
 	USB                                 featuregate.Feature = "USB"
 	HotplugCPUWithLiveMigration         featuregate.Feature = "HotplugCPUWithLiveMigration"
 	HotplugMemoryWithLiveMigration      featuregate.Feature = "HotplugMemoryWithLiveMigration"
+	HotplugCPUInPlaceResize             featuregate.Feature = "HotplugCPUInPlaceResize"
+	HotplugMemoryInPlaceResize          featuregate.Feature = "HotplugMemoryInPlaceResize"
 )
 
 var featureSpecs = map[featuregate.Feature]featuregate.FeatureSpec{
@@ -65,6 +67,16 @@ var featureSpecs = map[featuregate.Feature]featuregate.FeatureSpec{
 		PreRelease:    featuregate.Alpha,
 	},
 	HotplugMemoryWithLiveMigration: {
+		Default:       false,
+		LockToDefault: version.GetEdition() == version.EditionCE,
+		PreRelease:    featuregate.Alpha,
+	},
+	HotplugCPUInPlaceResize: {
+		Default:       false,
+		LockToDefault: version.GetEdition() == version.EditionCE,
+		PreRelease:    featuregate.Alpha,
+	},
+	HotplugMemoryInPlaceResize: {
 		Default:       false,
 		LockToDefault: version.GetEdition() == version.EditionCE,
 		PreRelease:    featuregate.Alpha,

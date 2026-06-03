@@ -30,6 +30,8 @@ import (
 	"github.com/deckhouse/virtualization-controller/pkg/controller/conditions"
 	"github.com/deckhouse/virtualization-controller/pkg/logger"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
+	"github.com/deckhouse/virtualization-controller/pkg/featuregates"
+	"github.com/deckhouse/virtualization-controller/pkg/common/kvvm"
 )
 
 const hotplugHandler = "HotplugHandler"
@@ -56,6 +58,18 @@ func (h *HotplugHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachine
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 
+	if h.inplaceResizeInProgress(kvvmi) {
+		infeasible, complete, err := h.inPlaceResizeInfeasible(ctx, kvvmi)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+		if !infeasible || complete {
+			return reconcile.Result{}, nil
+		}
+		// inplace resize is not possible, but it is not complete
+		// switch to resize via live migration
+	}
+
 	cond, _ := conditions.GetKVVMICondition(virtv1.VirtualMachineInstanceMemoryChange, kvvmi.Status.Conditions)
 	isMemoryHotplug := cond.Status == corev1.ConditionTrue
 
@@ -79,6 +93,46 @@ func (h *HotplugHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachine
 
 func (h *HotplugHandler) Name() string {
 	return hotplugHandler
+}
+
+func (h *HotplugHandler) inplaceResizeInProgress(kvvmi *virtv1.VirtualMachineInstance) bool {
+	if featuregates.Default().Enabled(featuregates.HotplugCPUInPlaceResize) || featuregates.Default().Enabled(featuregates.HotplugMemoryInPlaceResize) {
+		return kvvmi.GetAnnotations()[annotations.AnnVirtualMachineInstanceInPlaceResizeInProgress] == "true"
+	}
+
+	return false
+}
+
+func (h *HotplugHandler) inPlaceResizeInfeasible(ctx context.Context, kvvmi *virtv1.VirtualMachineInstance) (bool, bool, error) {
+	cond, exists := conditions.GetKVVMICondition("PodResourceResizeInProgress", kvvmi.Status.Conditions)
+	if !exists {
+		return false, false, fmt.Errorf("failed to get PodResourceResizeInProgress condition")
+	}
+
+	switch cond.Reason {
+	case "PodResizeCompleted":
+		return false, true, nil
+	case "PodResizePending", "PodResizeInProgress":
+	default:
+		return false, false, fmt.Errorf("unexpected PodResourceResizeInProgress condition reason: %s", cond.Reason)
+	}
+
+	pod, err := kvvm.FindPodByKVVMI(ctx, h.client, kvvmi)
+	if err != nil {
+		return false, false, err
+	}
+
+	podResizePending, _ := conditions.GetPodCondition(corev1.PodResizePending, pod.Status.Conditions)
+	// https://github.com/kubernetes/kubernetes/blob/48d5bff65612a50ba5149319810a71ee151ec076/pkg/kubelet/events/event.go#L37
+	if podResizePending.Reason == "ResizeDeferred" || podResizePending.Reason == "ResizeInfeasible" {
+		return false, false, nil
+	}
+	podResizeInProgress, _ := conditions.GetPodCondition(corev1.PodResizeInProgress, pod.Status.Conditions)
+	if podResizeInProgress.Reason == "ResizeError" {
+		return false, false, nil
+	}
+
+	return true, false, nil
 }
 
 func getHotplugResourcesSum(vm *v1alpha2.VirtualMachine) string {

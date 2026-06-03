@@ -231,6 +231,8 @@ const (
 	DefaultUSBDeviceGroup = "64535"
 	// DefaultUSBDeviceUser is the default device user ID for USB devices.
 	DefaultUSBDeviceUser = "64535"
+
+	AnnVirtualMachineInstanceInPlaceResizeInProgress = "internal.virtualization.deckhouse.io/in-place-resize-in-progress"
 )
 
 // AddAnnotation adds an annotation to an object
