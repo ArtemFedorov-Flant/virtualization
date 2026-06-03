@@ -59,11 +59,11 @@ func (h *HotplugHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachine
 	}
 
 	if h.inplaceResizeInProgress(kvvmi) {
-		infeasible, complete, err := h.inPlaceResizeInfeasible(ctx, kvvmi)
+		possible, complete, err := h.inPlaceResizePossible(ctx, kvvmi)
 		if err != nil {
 			return reconcile.Result{}, err
 		}
-		if !infeasible || complete {
+		if possible || complete {
 			return reconcile.Result{}, nil
 		}
 		// inplace resize is not possible, but it is not complete
@@ -103,7 +103,7 @@ func (h *HotplugHandler) inplaceResizeInProgress(kvvmi *virtv1.VirtualMachineIns
 	return false
 }
 
-func (h *HotplugHandler) inPlaceResizeInfeasible(ctx context.Context, kvvmi *virtv1.VirtualMachineInstance) (bool, bool, error) {
+func (h *HotplugHandler) inPlaceResizePossible(ctx context.Context, kvvmi *virtv1.VirtualMachineInstance) (bool, bool, error) {
 	cond, exists := conditions.GetKVVMICondition("PodResourceResizeInProgress", kvvmi.Status.Conditions)
 	if !exists {
 		return false, false, fmt.Errorf("failed to get PodResourceResizeInProgress condition")
