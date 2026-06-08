@@ -86,7 +86,7 @@ var _ = Describe("VirtualMachineImageHotplug", Label(precheck.NoPrecheck), func(
 			vmbuilder.WithName("vm"),
 			vmbuilder.WithNamespace(f.Namespace().Name),
 			vmbuilder.WithCPU(1, ptr.To("100%")),
-			vmbuilder.WithMemory(resource.MustParse("256Mi")),
+			vmbuilder.WithMemory(resource.MustParse("512Mi")),
 			vmbuilder.WithLiveMigrationPolicy(v1alpha2.AlwaysSafeMigrationPolicy),
 			vmbuilder.WithProvisioningUserData(object.AlpineCloudInit),
 			vmbuilder.WithBlockDeviceRefs(v1alpha2.BlockDeviceSpecRef{
@@ -103,8 +103,8 @@ var _ = Describe("VirtualMachineImageHotplug", Label(precheck.NoPrecheck), func(
 		util.UntilSSHReady(f, vm, framework.MiddleTimeout)
 		util.UntilGuestCommandsReady(f, vm, []string{"lsblk"}, framework.ShortTimeout)
 
-		By("Calculating initial block devices count")
-		initialDiskCnt, err := util.GetDiskCount(f, vm.Name, vm.Namespace)
+		By("Getting initial block devices count")
+		initialDiskCount, err := util.GetDiskCount(f, vm.Name, vm.Namespace)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Attaching VirtualImages and ClusterVirtualImages via VMBDA resources")
@@ -146,7 +146,11 @@ var _ = Describe("VirtualMachineImageHotplug", Label(precheck.NoPrecheck), func(
 		Eventually(func(g Gomega) {
 			count, diskErr := util.GetDiskCount(f, vm.Name, vm.Namespace)
 			g.Expect(diskErr).NotTo(HaveOccurred())
-			g.Expect(count).To(Equal(initialDiskCnt + hotplugImagesCount))
+			g.Expect(count).To(
+				Equal(initialDiskCount+hotplugImagesCount),
+				"expected guest disk count to increase by %d after image hotplug",
+				hotplugImagesCount,
+			)
 		}).WithTimeout(framework.LongTimeout).WithPolling(hotplugPollInterval).Should(Succeed())
 
 		By("Checking that exactly one hotplugged ISO is attached as CD-ROM")
@@ -175,7 +179,7 @@ var _ = Describe("VirtualMachineImageHotplug", Label(precheck.NoPrecheck), func(
 		Eventually(func(g Gomega) {
 			count, diskErr := util.GetDiskCount(f, vm.Name, vm.Namespace)
 			g.Expect(diskErr).NotTo(HaveOccurred())
-			g.Expect(count).To(Equal(initialDiskCnt))
+			g.Expect(count).To(Equal(initialDiskCount))
 		}).WithTimeout(framework.LongTimeout).WithPolling(hotplugPollInterval).Should(Succeed())
 	})
 })
@@ -193,7 +197,11 @@ func waitBlockDeviceRefsAttached(ctx context.Context, f *framework.Framework, vm
 				attached++
 			}
 		}
-		g.Expect(attached).To(BeNumerically(">=", expectedAttached+1))
+		g.Expect(attached).To(
+			BeNumerically(">=", expectedAttached+1),
+			"expected at least %d attached block devices: %d hotplug images plus one root disk",
+			expectedAttached+1, expectedAttached,
+		)
 	}).WithTimeout(framework.LongTimeout).WithPolling(hotplugPollInterval).Should(Succeed())
 }
 
