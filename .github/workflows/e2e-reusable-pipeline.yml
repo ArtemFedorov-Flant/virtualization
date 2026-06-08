@@ -1376,8 +1376,6 @@ jobs:
           e2e_output_file="e2e_output_${CSI}_${DATE}.log"
           FOCUS="${{ inputs.e2e_focus_tests }}"
 
-          cp -a legacy/testdata /tmp/testdata
-
           echo "[INFO] Kubernetes server version: ${SERVER_K8S_VERSION}"
           echo "[INFO] USB E2E supported: ${USB_SUPPORTED}"
           if [ -n "${LABELS:-}" ]; then

@@ -46,8 +46,7 @@ func GetConfig() *config.Config {
 }
 
 // SetConfig sets the config.
-// this needs because we have some legacy, config mutating in the main test suite
-// should be refactored in the future
+// TODO: avoid mutable shared config in the main test suite.
 func SetConfig(c *config.Config) {
 	conf = c
 }

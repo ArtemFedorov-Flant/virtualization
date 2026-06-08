@@ -32,7 +32,6 @@ const (
 	PrecreatedCVIUbuntu         = "v12n-e2e-ubuntu"
 	PrecreatedCVIUbuntuISO      = "v12n-e2e-ubuntu-iso"
 	PrecreatedCVIContainerImage = "v12n-e2e-container-image"
-	PrecreatedCVILegacyRegistry = "v12n-e2e-legacy-registry"
 	PrecreatedCVICirros         = "v12n-e2e-cirros"
 	PrecreatedCVIDebian         = "v12n-e2e-debian"
 	PrecreatedCVITestDataQCOW   = "v12n-e2e-testdata-qcow"
@@ -48,8 +47,7 @@ const (
 	ImageURLCirros         = imageBaseURL + "/cirros/cirros-0.5.1.qcow2"
 	ImageURLDebian         = imageBaseURL + "/debian/debian-12-with-tpm2-tools-amd64-20250814-2204.qcow2"
 
-	ImageURLContainerImage       = "cr.yandex/crpvs5j3nh1mi2tpithr/e2e/alpine/alpine-image:latest"
-	ImageURLLegacyContainerImage = "cr.yandex/crpvs5j3nh1mi2tpithr/e2e/alpine/alpine-3-20:latest"
+	ImageURLContainerImage = "cr.yandex/crpvs5j3nh1mi2tpithr/e2e/alpine/alpine-image:latest"
 
 	// Test data (not bootable)
 	ImageTestDataQCOW = imageBaseURL + "/test/test.qcow2"
@@ -66,7 +64,6 @@ func PrecreatedClusterVirtualImages() []*v1alpha2.ClusterVirtualImage {
 		newPrecreatedHTTPCVI(PrecreatedCVIUbuntu, ImageURLUbuntu),
 		newPrecreatedHTTPCVI(PrecreatedCVIUbuntuISO, ImageURLUbuntuISO),
 		newPrecreatedContainerImageCVI(PrecreatedCVIContainerImage, ImageURLContainerImage),
-		newPrecreatedContainerImageCVI(PrecreatedCVILegacyRegistry, ImageURLLegacyContainerImage),
 		newPrecreatedHTTPCVI(PrecreatedCVICirros, ImageURLCirros),
 		newPrecreatedHTTPCVI(PrecreatedCVIDebian, ImageURLDebian),
 		newPrecreatedHTTPCVI(PrecreatedCVITestDataQCOW, ImageTestDataQCOW),
