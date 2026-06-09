@@ -19,6 +19,7 @@ on:
     types: [opened, reopened, synchronize, labeled, unlabeled]
     branches:
       - feat/pm
+      - main
   workflow_dispatch:
 
 concurrency:
