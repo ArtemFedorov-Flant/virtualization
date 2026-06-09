@@ -30,13 +30,19 @@ import (
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 	"github.com/deckhouse/virtualization/test/e2e/internal/framework"
 	"github.com/deckhouse/virtualization/test/e2e/internal/label"
+	"github.com/deckhouse/virtualization/test/e2e/internal/object"
+	"github.com/deckhouse/virtualization/test/e2e/internal/precheck"
 	"github.com/deckhouse/virtualization/test/e2e/internal/util"
 )
 
-var _ = Describe("VMCheckTPM", label.TPM(), func() {
-	f := framework.NewFramework("vm-tpm-check")
-
+var _ = Describe("VMCheckTPM", label.TPM(), Label(precheck.NoPrecheck), func() {
+	var (
+		f   *framework.Framework
+		ctx context.Context
+	)
 	BeforeEach(func() {
+		ctx = context.Background()
+		f = framework.NewFramework("vm-tpm-check")
 		DeferCleanup(f.After)
 
 		f.Before()
@@ -46,7 +52,6 @@ var _ = Describe("VMCheckTPM", label.TPM(), func() {
 		By("Create a VM with the TPM module.")
 		const (
 			expectedTPMVersion = "2.0"
-			imageURLDebian12   = "https://89d64382-20df-4581-8cc7-80df331f67fa.selstorage.ru/debian/debian-12-with-tpm2-tools-amd64-20250814-2204.qcow2"
 			vdsize             = "4.4Gi"
 			bootLoader         = "EFI"
 			osType             = "Windows"
@@ -67,13 +72,8 @@ runcmd:
 `
 		)
 
-		vdRoot := vd.New(
-			vd.WithName("vd-root"),
+		vdRoot := object.NewVDFromCVI("vd-root", f.Namespace().Name, object.PrecreatedCVIDebian,
 			vd.WithSize(ptr.To(resource.MustParse(vdsize))),
-			vd.WithNamespace(f.Namespace().Name),
-			vd.WithDataSourceHTTP(&v1alpha2.DataSourceHTTP{
-				URL: imageURLDebian12,
-			}),
 		)
 		vmTPM := vm.New(
 			vm.WithName("vm-with-tpm"),
@@ -86,9 +86,9 @@ runcmd:
 			vm.WithOsType(osType),
 			vm.WithProvisioningUserData(cloudInit),
 		)
-		err := f.CreateWithDeferredDeletion(context.Background(), vdRoot, vmTPM)
+		err := f.CreateWithDeferredDeletion(ctx, vdRoot, vmTPM)
 		Expect(err).NotTo(HaveOccurred())
-		util.UntilObjectPhase(string(v1alpha2.MachineRunning), framework.LongTimeout, vmTPM)
+		util.UntilObjectPhase(ctx, string(v1alpha2.MachineRunning), framework.LongTimeout, vmTPM)
 		util.UntilSSHReady(f, vmTPM, framework.LongTimeout)
 
 		By(fmt.Sprintf("Checks that the VM has the TPM module version %s.", expectedTPMVersion))

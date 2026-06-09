@@ -17,93 +17,41 @@ limitations under the License.
 package object
 
 const (
-	ImageURLAlpineUEFI      = "https://89d64382-20df-4581-8cc7-80df331f67fa.selstorage.ru/alpine/alpine-3-23-3-uefi-base.qcow2"
-	ImageURLAlpineBIOS      = "https://89d64382-20df-4581-8cc7-80df331f67fa.selstorage.ru/alpine/alpine-3-23-3-bios-base.qcow2"
-	ImagesURLAlpineUEFIPerf = "https://89d64382-20df-4581-8cc7-80df331f67fa.selstorage.ru/alpine/alpine-3-21-uefi-perf.qcow2"
-	ImagesURLAlpineBIOSPerf = "https://89d64382-20df-4581-8cc7-80df331f67fa.selstorage.ru/alpine/alpine-3-21-bios-perf.qcow2"
-	ImageURLUbuntu          = "https://89d64382-20df-4581-8cc7-80df331f67fa.selstorage.ru/ubuntu/ubuntu-24.04-minimal-cloudimg-amd64.qcow2"
-	ImageURLContainerImage  = "cr.yandex/crpvs5j3nh1mi2tpithr/e2e/alpine/alpine-image:latest"
-	// No bootable
-	ImageTestDataQCOW = "https://89d64382-20df-4581-8cc7-80df331f67fa.selstorage.ru/test/test.qcow2"
-	ImageTestDataISO  = "https://89d64382-20df-4581-8cc7-80df331f67fa.selstorage.ru/test/test.iso"
-	Mi256             = 256 * 1024 * 1024
-	DefaultVMClass    = "generic"
+	Mi256          = 256 * 1024 * 1024
+	Mi512          = 512 * 1024 * 1024
+	DefaultVMClass = "generic-for-e2e"
 
-	cloudInitBase = `#cloud-config
-package_update: true
-packages:
-  - qemu-guest-agent
-  - curl
-  - bash
-  - sudo
-  - iputils
-  - util-linux
-  - iperf3
-  - jq
-`
-	cloudInitUsers = `
-users:
-  - name: cloud
-    # passwd: cloud
-    passwd: $6$rounds=4096$vln/.aPHBOI7BMYR$bBMkqQvuGs5Gyd/1H5DP4m9HjQSy.kgrxpaGEHwkX7KEFV8BS.HZWPitAtZ2Vd8ZqIZRqmlykRCagTgPejt1i.
-    shell: /bin/bash
-    sudo: ALL=(ALL) NOPASSWD:ALL
-    lock_passwd: false
-    ssh_authorized_keys:
-      # testcases
-      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFxcXHmwaGnJ8scJaEN5RzklBPZpVSic4GdaAsKjQoeA your_email@example.com
-`
-	cloudInitDefaultRuncmd = `
-runcmd:
-- "rc-update add qemu-guest-agent && rc-service qemu-guest-agent start"
+	iperf3Script = `#!/bin/bash
+cat > /etc/init.d/iperf3 <<-"EOF"
+#!/sbin/openrc-run
+
+name="iperf3"
+description="iperf3 server"
+command="/usr/bin/iperf3"
+command_args="-s"
+pidfile="/run/${name}.pid"
+supervisor="supervise-daemon"
+supervise_daemon_args="--respawn-delay 2 --stdout /var/log/iperf3.log --stderr /var/log/iperf3.log"
+
+depend() {
+    need net
+}
+
+start_pre() {
+    checkpath --directory --owner root:root --mode 0755 /run
+    touch /var/log/iperf3.log
+    chmod 644 /var/log/iperf3.log
+}
+
+stop_post() {
+    logger -t iperf3 "Stopped by $(whoami) at $(date)"
+    rm -f "$pidfile"
+}
+EOF
+chmod +x /etc/init.d/iperf3
+rc-update add iperf3 default
 `
 
-	DefaultCloudInit = cloudInitBase + cloudInitUsers + cloudInitDefaultRuncmd
-
-	cloudInitPerfWriteFiles = `
-write_files:
-- path: /usr/scripts/iperf3.sh
-  permissions: '0755'
-  content: |
-    #!/bin/bash
-    cat > /etc/init.d/iperf3 <<-"EOF"
-    #!/sbin/openrc-run
-
-    name="iperf3"
-    description="iperf3 server"
-    command="/usr/bin/iperf3"
-    command_args="-s"
-    pidfile="/run/${name}.pid"
-    supervisor="supervise-daemon"
-    supervise_daemon_args="--respawn-delay 2 --stdout /var/log/iperf3.log --stderr /var/log/iperf3.log"
-
-    depend() {
-        need net
-    }
-
-    start_pre() {
-        checkpath --directory --owner root:root --mode 0755 /run
-        touch /var/log/iperf3.log
-        chmod 644 /var/log/iperf3.log
-    }
-
-    stop_post() {
-        logger -t iperf3 "Stopped by $(whoami) at $(date)"
-        rm -f "$pidfile"
-    }
-    EOF
-    chmod +x /etc/init.d/iperf3
-    rc-update add iperf3 default
-`
-	cloudInitPerfRuncmd = `
-runcmd:
-- "/usr/scripts/iperf3.sh"
-- "rc-update add qemu-guest-agent && rc-service qemu-guest-agent start"
-- "rc-update add iperf3 && rc-service iperf3 start"
-- "rc-update add sshd && rc-service sshd start"
-`
-
-	PerfCloudInit        = cloudInitBase + cloudInitPerfWriteFiles + cloudInitUsers + cloudInitPerfRuncmd
 	DefaultSSHPrivateKey = `-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
 QyNTUxOQAAACBcXFx5sGhpyfLHCWhDeUc5JQT2aVUonOBnWgLCo0KHgAAAAKDCANDUwgDQ
@@ -113,7 +61,56 @@ BPZpVSic4GdaAsKjQoeAAAAAFnlvdXJfZW1haWxAZXhhbXBsZS5jb20BAgMEBQYH
 -----END OPENSSH PRIVATE KEY-----
 `
 
-	DefaultSSHPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFxcXHmwaGnJ8scJaEN5RzklBPZpVSic4GdaAsKjQoeA your_email@example.com"
-	DefaultUser         = "cloud"
-	DefaultPassword     = "cloud"
+	DefaultUser     = "cloud"
+	DefaultPassword = "cloud"
 )
+
+var HotplugCPUUdevRule = WriteFile{
+	Path:    "/etc/udev/rules.d/99-hotplug-cpu.rules",
+	Content: `SUBSYSTEM=="cpu",ACTION=="add",RUN+="/bin/sh -c '[ ! -e /sys$devpath/online ] || echo 1 > /sys$devpath/online'"`,
+	Owner:   "root:root",
+}
+
+var HotplugMemoryUdevRule = WriteFile{
+	Path:    "/etc/udev/rules.d/99-hotplug-memory.rules",
+	Content: `SUBSYSTEM=="memory",ACTION=="add",DEVPATH=="/devices/system/memory/memory[0-9]*", TEST=="state", ATTR{state}!="online", ATTR{state}="online"`,
+	Owner:   "root:root",
+}
+
+var AlpineCloudInit = CloudConfig{
+	PackageUpdate: true,
+	Packages:      append(basePackages, "eudev", "iputils"),
+	Users:         []CloudConfigUser{DefaultCloudUser()},
+	Runcmd: []string{
+		"rc-update add qemu-guest-agent && rc-service qemu-guest-agent start",
+		"rc-update add udev && rc-service udev start",
+	},
+	WriteFiles: []WriteFile{
+		HotplugCPUUdevRule,
+		HotplugMemoryUdevRule,
+	},
+}.Render()
+
+var UbuntuCloudInit = CloudConfig{
+	PackageUpdate: true,
+	Packages:      append(basePackages, "iputils-ping"),
+	Users:         []CloudConfigUser{DefaultCloudUser()},
+	Runcmd:        []string{"systemctl enable --now qemu-guest-agent"},
+}.Render()
+
+var PerfCloudInit = CloudConfig{
+	PackageUpdate: true,
+	Packages:      append(basePackages, "iputils"),
+	WriteFiles: []WriteFile{{
+		Path:        "/usr/scripts/iperf3.sh",
+		Permissions: "0755",
+		Content:     iperf3Script,
+	}},
+	Users: []CloudConfigUser{DefaultCloudUser()},
+	Runcmd: []string{
+		"/usr/scripts/iperf3.sh",
+		"rc-update add qemu-guest-agent && rc-service qemu-guest-agent start",
+		"rc-update add iperf3 && rc-service iperf3 start",
+		"rc-update add sshd && rc-service sshd start",
+	},
+}.Render()

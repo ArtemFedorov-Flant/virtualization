@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -52,13 +53,18 @@ func IsKnownKubeVirtClientSocketClosedFailureReason(reason string) bool {
 
 // TODO: remove temporary migration skip logic when issue "client socket is closed" is fixed:
 func SkipIfKnownKubeVirtClientSocketClosedMigrationFailure(vm *v1alpha2.VirtualMachine) {
+	SkipIfKnownKubeVirtClientSocketClosedMigrationFailureWithContext(context.Background(), vm)
+}
+
+// TODO: remove temporary migration skip logic when issue "client socket is closed" is fixed:
+func SkipIfKnownKubeVirtClientSocketClosedMigrationFailureWithContext(ctx context.Context, vm *v1alpha2.VirtualMachine) {
 	GinkgoHelper()
 
 	if vm == nil {
 		return
 	}
 
-	intvirtvmi, err := getInternalVirtualMachineInstance(vm)
+	intvirtvmi, err := GetInternalVirtualMachineInstance(ctx, vm)
 	Expect(err).NotTo(HaveOccurred())
 	if intvirtvmi == nil || intvirtvmi.Status.MigrationState == nil {
 		return
@@ -77,13 +83,18 @@ func IsKnownVolumesUpdateFailureReason(reason string) bool {
 
 // TODO: remove temporary migration skip logic when known issue "VolumesUpdateError" is fixed:
 func SkipIfKnownVolumesUpdateMigrationFailure(vm *v1alpha2.VirtualMachine) {
+	SkipIfKnownVolumesUpdateMigrationFailureWithContext(context.Background(), vm)
+}
+
+// TODO: remove temporary migration skip logic when known issue "VolumesUpdateError" is fixed:
+func SkipIfKnownVolumesUpdateMigrationFailureWithContext(ctx context.Context, vm *v1alpha2.VirtualMachine) {
 	GinkgoHelper()
 
 	if vm == nil {
 		return
 	}
 
-	intvirtvmi, err := getInternalVirtualMachineInstance(vm)
+	intvirtvmi, err := GetInternalVirtualMachineInstance(ctx, vm)
 	Expect(err).NotTo(HaveOccurred())
 	if intvirtvmi == nil {
 		return
@@ -100,10 +111,16 @@ func SkipIfKnownVolumesUpdateMigrationFailure(vm *v1alpha2.VirtualMachine) {
 // TODO: remove temporary migration skip logic when both known issues are fixed:
 // kubevirt "client socket is closed" and VolumesUpdateError.
 func SkipIfKnownMigrationFailure(vm *v1alpha2.VirtualMachine) {
+	SkipIfKnownMigrationFailureWithContext(context.Background(), vm)
+}
+
+// TODO: remove temporary migration skip logic when both known issues are fixed:
+// kubevirt "client socket is closed" and VolumesUpdateError.
+func SkipIfKnownMigrationFailureWithContext(ctx context.Context, vm *v1alpha2.VirtualMachine) {
 	GinkgoHelper()
 
-	SkipIfKnownKubeVirtClientSocketClosedMigrationFailure(vm)
-	SkipIfKnownVolumesUpdateMigrationFailure(vm)
+	SkipIfKnownKubeVirtClientSocketClosedMigrationFailureWithContext(ctx, vm)
+	SkipIfKnownVolumesUpdateMigrationFailureWithContext(ctx, vm)
 }
 
 // TODO: remove temporary migration skip logic when VD Migration Controller revert issue is fixed:
@@ -125,11 +142,11 @@ func SkipIfVDMigrationReverted(namespace string) {
 	}
 }
 
-func getInternalVirtualMachineInstance(vm *v1alpha2.VirtualMachine) (*virtv1.VirtualMachineInstance, error) {
+func GetInternalVirtualMachineInstance(ctx context.Context, vm *v1alpha2.VirtualMachine) (*virtv1.VirtualMachineInstance, error) {
 	GinkgoHelper()
 
 	obj := &rewrite.VirtualMachineInstance{}
-	err := framework.GetClients().RewriteClient().Get(context.Background(), vm.Name, obj, rewrite.InNamespace(vm.Namespace))
+	err := framework.GetClients().RewriteClient().Get(ctx, vm.Name, obj, rewrite.InNamespace(vm.Namespace))
 	if err != nil {
 		if k8serrors.IsNotFound(err) {
 			return nil, nil
@@ -140,11 +157,11 @@ func getInternalVirtualMachineInstance(vm *v1alpha2.VirtualMachine) (*virtv1.Vir
 	return obj.VirtualMachineInstance, nil
 }
 
-func UntilVMAgentReady(key client.ObjectKey, timeout time.Duration) {
+func UntilVMAgentReady(ctx context.Context, key client.ObjectKey, timeout time.Duration) {
 	GinkgoHelper()
 
 	Eventually(func() error {
-		vm, err := framework.GetClients().VirtClient().VirtualMachines(key.Namespace).Get(context.Background(), key.Name, metav1.GetOptions{})
+		vm, err := framework.GetClients().VirtClient().VirtualMachines(key.Namespace).Get(ctx, key.Name, metav1.GetOptions{})
 		if err != nil {
 			return err
 		}
@@ -166,6 +183,32 @@ func UntilSSHReady(f *framework.Framework, vm *v1alpha2.VirtualMachine, timeout 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(result).To(ContainSubstring("test"))
 	}).WithTimeout(timeout).WithPolling(time.Second).Should(Succeed())
+}
+
+func UntilGuestCommandsReady(f *framework.Framework, vm *v1alpha2.VirtualMachine, commands []string, timeout time.Duration) {
+	GinkgoHelper()
+
+	cmd := fmt.Sprintf(`
+		missing=""
+		for command in %s; do
+			command -v "$command" >/dev/null 2>&1 || missing="$missing $command"
+		done
+		[ -z "$missing" ] || { echo "missing commands:$missing"; exit 1; }
+	`, shellArgs(commands))
+
+	Eventually(func() error {
+		_, err := f.SSHCommand(vm.Name, vm.Namespace, cmd, framework.WithSSHTimeout(5*time.Second))
+		return err
+	}).WithTimeout(timeout).WithPolling(time.Second).Should(Succeed())
+}
+
+func shellArgs(args []string) string {
+	quoted := make([]string, 0, len(args))
+	for _, arg := range args {
+		quoted = append(quoted, fmt.Sprintf("%q", arg))
+	}
+
+	return strings.Join(quoted, " ")
 }
 
 func UntilVMMigrationSucceeded(key client.ObjectKey, timeout time.Duration) {
@@ -203,6 +246,25 @@ func UntilVMMigrationSucceeded(key client.ObjectKey, timeout time.Duration) {
 	}).WithTimeout(timeout).WithPolling(time.Second).Should(Succeed())
 }
 
+func UntilDisksAreAttachedInVMStatus(
+	ctx context.Context,
+	f *framework.Framework,
+	timeout time.Duration,
+	vm *v1alpha2.VirtualMachine,
+	vds ...*v1alpha2.VirtualDisk,
+) {
+	GinkgoHelper()
+
+	Eventually(func(g Gomega) {
+		err := f.GenericClient().Get(ctx, client.ObjectKeyFromObject(vm), vm)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		for _, vd := range vds {
+			g.Expect(IsVDAttached(vm, vd)).To(BeTrue())
+		}
+	}).WithTimeout(timeout).WithPolling(time.Second).Should(Succeed())
+}
+
 func MigrateVirtualMachine(f *framework.Framework, vm *v1alpha2.VirtualMachine, options ...vmopbuilder.Option) {
 	GinkgoHelper()
 
@@ -219,7 +281,7 @@ func MigrateVirtualMachine(f *framework.Framework, vm *v1alpha2.VirtualMachine, 
 	Expect(err).NotTo(HaveOccurred())
 }
 
-func StartVirtualMachine(f *framework.Framework, vm *v1alpha2.VirtualMachine, options ...vmopbuilder.Option) {
+func StartVirtualMachine(ctx context.Context, f *framework.Framework, vm *v1alpha2.VirtualMachine, options ...vmopbuilder.Option) {
 	GinkgoHelper()
 
 	opts := []vmopbuilder.Option{
@@ -231,7 +293,7 @@ func StartVirtualMachine(f *framework.Framework, vm *v1alpha2.VirtualMachine, op
 	opts = append(opts, options...)
 	vmop := vmopbuilder.New(opts...)
 
-	err := f.CreateWithDeferredDeletion(context.Background(), vmop)
+	err := f.CreateWithDeferredDeletion(ctx, vmop)
 	Expect(err).NotTo(HaveOccurred())
 }
 
@@ -265,7 +327,7 @@ func RebootVirtualMachineByVMOP(f *framework.Framework, vm *v1alpha2.VirtualMach
 func RebootVirtualMachineByPodDeletion(f *framework.Framework, vm *v1alpha2.VirtualMachine) {
 	GinkgoHelper()
 
-	activePodName, err := getActivePodName(vm)
+	activePodName, err := GetActivePodName(vm)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(activePodName).NotTo(BeEmpty())
 
@@ -280,14 +342,41 @@ func RebootVirtualMachineByPodDeletion(f *framework.Framework, vm *v1alpha2.Virt
 	Expect(err).NotTo(HaveOccurred())
 }
 
-func getActivePodName(vm *v1alpha2.VirtualMachine) (string, error) {
+func GetVirtualMachineAndActivePod(ctx context.Context, f *framework.Framework, vm *v1alpha2.VirtualMachine) (*v1alpha2.VirtualMachine, *corev1.Pod, error) {
+	var currentVM v1alpha2.VirtualMachine
+	err := f.GenericClient().Get(ctx, client.ObjectKey{
+		Namespace: vm.Namespace,
+		Name:      vm.Name,
+	}, &currentVM)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	activePodName, err := GetActivePodName(&currentVM)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var activePod corev1.Pod
+	err = f.GenericClient().Get(ctx, client.ObjectKey{
+		Namespace: vm.Namespace,
+		Name:      activePodName,
+	}, &activePod)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return &currentVM, &activePod, nil
+}
+
+func GetActivePodName(vm *v1alpha2.VirtualMachine) (string, error) {
 	for _, pod := range vm.Status.VirtualMachinePods {
 		if pod.Active {
 			return pod.Name, nil
 		}
 	}
 
-	return "", fmt.Errorf("no active pod found for virtual machine %s", vm.Name)
+	return "", fmt.Errorf("no active pod found for virtual machine %s/%s", vm.Namespace, vm.Name)
 }
 
 func UntilVirtualMachineRebooted(key client.ObjectKey, previousRunningTime time.Time, timeout time.Duration) {

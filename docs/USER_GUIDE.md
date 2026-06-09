@@ -694,7 +694,7 @@ spec:
 EOF
 ```
 
-After creation, the `VirtualDisk` resource can be in the following states (phases):
+After creation, the `VirtualDisk` resource can be in the following phase:
 
 - `Pending`: Waiting for all dependent resources required for disk creation to be ready.
 - `Provisioning`: Disk creation process is in progress.
@@ -709,6 +709,10 @@ After creation, the `VirtualDisk` resource can be in the following states (phase
 - `Terminating`: Disk is being deleted. The disk may "hang" in this state if it is still connected to the virtual machine.
 
 As long as the disk has not reached the `Ready` phase, you can modify any fields in the `.spec` block. When changes are made, the disk creation process is restarted.
+
+{{< alert level="info" >}}
+After the disk reaches the `Ready` phase, you can still change `.spec.persistentVolumeClaim.size` and `.spec.persistentVolumeClaim.storageClassName`. All other `.spec` fields are immutable.
+{{< /alert >}}
 
 If the `.spec.persistentVolumeClaim.storageClassName` parameter is not specified, the default `StorageClass` at the cluster level will be used, or for images if specified in [module settings](./admin_guide.html#storage-class-settings-for-disks).
 
@@ -1316,13 +1320,39 @@ Next, the system automatically determines the topology depending on the specifie
   - 8 sockets are used.
   - Cores are evenly distributed among the sockets.
   - Step change: 8 (the total number of cores must be a multiple of 8).
-  - Valid values: 72, 80, 88, 88, 96, and so on up to 248
+  - Valid values: 72, 80, 88, 96, and so on up to 128.
   - Limitations: minimum 9 cores per socket.
   - Example: If `.spec.cpu.cores` = 80, topology: 8 sockets with 10 cores each.
 
 The change step indicates by how much the total number of cores can be increased or decreased so that they are evenly distributed across the sockets.
 
-The maximum possible number of cores is 248.
+The maximum possible number of cores is 128.
+
+Summary table by `spec.cpu.cores` range:
+
+| Cores range        | Number of sockets | Change step | Minimum cores per socket | Maximum cores per socket |
+|--------------------|-------------------|-------------|--------------------------|--------------------------|
+| `1 ≤ cores ≤ 16`   | 1                 | 1           | 1                        | 16                       |
+| `16 < cores ≤ 32`  | 2                 | 2           | 9                        | 16                       |
+| `32 < cores ≤ 64`  | 4                 | 4           | 9                        | 16                       |
+| `64 < cores ≤ 128` | 8                 | 8           | 9                        | 16                       |
+
+Memory overhead does not depend on the maximum possible vCPU topology; it is calculated from actively used cores: (sockets × cores per socket × threads per core) × 8 MiB per logical CPU.
+
+Example: with `spec.cpu.cores: 20`, the status shows a topology of two sockets with 10 cores each:
+
+```yaml
+spec:
+  cpu:
+    cores: 20
+# ...
+status:
+  resources:
+    cpu:
+      topology:
+        coresPerSocket: 10
+        sockets: 2
+```
 
 The current VM topology (number of sockets and cores in each socket) is displayed in the VM status in the following format:
 
@@ -1380,10 +1410,10 @@ spec:
 For most modern Linux distributions, it is recommended to use `bootloader: EFI`. For Windows, `bootloader: EFI` or `bootloader: EFIWithSecureBoot` is usually required.
 {{< /alert >}}
 
-The `enableParavirtualization` parameter controls the use of the `virtio` bus for connecting virtual devices of the VM:
+The `enableParavirtualization` parameter controls the use of the `virtio` bus for connecting virtual devices to the VM. Changing the parameter value takes effect only after the VM is restarted.
 
-- `true` (default) — uses the `virtio` bus for disks, network interfaces, and other devices, providing better performance.
-- `false` — uses standard device emulation (SATA for disks, e1000e for network interfaces), which may be necessary for compatibility with older operating systems.
+- `true` (default): The `virtio` bus is used for disks, network interfaces, and other devices, which provides better performance. You can change `.spec.blockDeviceRefs` on a running VM without rebooting by adding and removing devices if the disk is available on the node where the VM runs.
+- `false`: Standard device emulation is used (SATA for disks, e1000e for network interfaces), which may be required for compatibility with older guest OSes without `VirtIO` drivers. Changes to `.spec.blockDeviceRefs` on a running VM (adding or removing disks and images, including ISO images) take effect after rebooting the VM. To attach and detach disks without rebooting, use the [VirtualMachineBlockDeviceAttachment](/modules/virtualization/cr.html#virtualmachineblockdeviceattachment) (`vmbda`) resource without changing the list in the VM specification.
 
 {{< alert level="info" >}}
 To use paravirtualization mode (`virtio`), some operating systems require installing the corresponding drivers. If drivers are not installed, the VM may fail to boot or devices may not work correctly.
@@ -1726,6 +1756,10 @@ A list of possible operations is given in the table below:
 | `d8 v evict`     | `Evict`     | Evict the VM to another host   |
 | `d8 v migrate`   | `Migrate`   | Migrate the VM to another host |
 
+Only one active operation is executed for a VM at a time. If a new operation is compatible with an already active operation, it can supersede the older operation. The older operation is completed with `status.phase: Completed` and the `Completed` condition reason `Superseded`, while the new operation continues execution. For example, `Stop` can supersede an active `Start`, `Stop` with `force: true` can supersede a regular `Stop`, and `Restart` can supersede an active `Migrate` or `Evict`.
+
+If operations are incompatible, the new operation is rejected until the active operation finishes. Restore and clone operations do not supersede other VM operations.
+
 How to perform the operation in the web interface:
 
 - Go to the "Projects" tab and select the desired project.
@@ -1747,15 +1781,18 @@ If the virtual machine is in a shutdown state (`.status.phase: Stopped`), the ch
 
 If the virtual machine is running (`.status.phase: Running`), the way the changes are applied depends on the type of change:
 
-| Configuration block                     | How changes are applied                                 |
-| --------------------------------------- | --------------------------------------------------------|
-| `.metadata.annotations`                 | Applies immediately                                     |
-| `.spec.liveMigrationPolicy`             | Applies immediately                                     |
-| `.spec.runPolicy`                       | Applies immediately                                     |
-| `.spec.disruptions.restartApprovalMode` | Applies immediately                                     |
-| `.spec.affinity`                        | EE, SE+: Applies immediately, CE: Only after VM restart |
-| `.spec.nodeSelector`                    | EE, SE+: Applies immediately, CE: Only after VM restart |
-| `.spec.*`                               | Only after VM restart                                   |
+| Configuration block                     | How changes are applied                                                                                                                                                                                                                 |
+|-----------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `.metadata.labels`                      | Applies immediately and propagates to the VM pod                                                                                                                                                                                        |
+| `.metadata.annotations`                 | Applies immediately and propagates to the VM pod                                                                                                                                                                                        |
+| `.spec.liveMigrationPolicy`             | Applies immediately                                                                                                                                                                                                                     |
+| `.spec.runPolicy`                       | Applies immediately                                                                                                                                                                                                                     |
+| `.spec.disruptions.restartApprovalMode` | Applies immediately                                                                                                                                                                                                                     |
+| `.spec.affinity`                        | EE, SE+: Applies immediately, CE: Only after VM restart                                                                                                                                                                                 |
+| `.spec.nodeSelector`                    | EE, SE+: Applies immediately, CE: Only after VM restart                                                                                                                                                                                 |
+| `.spec.cpu.cores`                       | May apply immediately if hotplug is enabled (EE, SE+), see [CPU hotplug](#cpu-hotplug); otherwise a restart is required.                                                                                                                |
+| `.spec.networks`                        | Adding or removing `Network` or `ClusterNetwork` on a running VM applies without reboot. Changes to `Main` or the order of existing networks require a VM restart (see [Additional network interfaces](#additional-network-interfaces)) |
+| `.spec.*`                               | Only after VM restart                                                                                                                                                                                                                   |
 
 How to change the VM configuration in the web interface:
 
@@ -1877,6 +1914,51 @@ How to perform the operation in the web interface:
 - On the "Configuration" tab, scroll down to the "Additional Settings" section.
 - Enable the "Auto-apply changes" switch.
 - Click on the "Save" button that appears.
+
+### CPU hotplug
+
+CPU hotplug lets you change `spec.cpu.cores` for a running VM without restart when the change can be applied through live migration. Within the current CPU topology, you can both increase and decrease the number of cores.
+
+This functionality is disabled by default.
+
+To enable this functionality, add `HotplugCPUWithLiveMigration` to `.spec.settings.featureGates` array in the ModuleConfig/virtualization:
+
+```yaml
+kind: ModuleConfig
+metadata:
+  name: virtualization
+spec:
+  settings:
+    featureGates:
+    - HotplugCPUWithLiveMigration
+```
+
+If the new `.spec.cpu.cores` value falls within the hotplug range for the current topology and the VM is migratable, the change is applied through live migration. If the new value requires a different CPU topology or the VM cannot be migrated, a VM restart is required. The need for restart is reflected by the `AwaitingRestartToApplyConfiguration` condition.
+
+Topology calculation rules and allowed change steps for `spec.cpu.cores` are described in [Automatic CPU topology configuration](#automatic-cpu-topology-configuration).
+
+Guest OS specifics:
+
+- After live migration, new vCPUs may require explicit activation inside the guest OS.
+- On Linux, added CPUs can be enabled through sysfs:
+
+  ```bash
+  echo 1 > /sys/devices/system/cpu/cpu1/online
+  ```
+
+- To automatically enable new CPUs on Linux, configure a `udev` rule. After that, added CPUs become visible in `cat /proc/cpuinfo` and `top`:
+
+  ```bash
+  cat <<'EOF' > /etc/udev/rules.d/99-hotplug-cpu.rules
+  SUBSYSTEM=="cpu",ACTION=="add",RUN+="/bin/sh -c '[ ! -e /sys$devpath/online ] || echo 1 > /sys$devpath/online'"
+  EOF
+  ```
+
+Limitations:
+
+- Changing `spec.cpu.cores` without restart is possible only within the hotplug range of the current CPU topology.
+- If the change requires CPU topology reconfiguration, a VM restart is required.
+- When decreasing CPU count within the current topology, CPU distribution across sockets may become uneven.
 
 ### Placement of VMs by nodes
 
@@ -2095,23 +2177,54 @@ d8 k get nodes -o custom-columns=NAME:.metadata.name,ZONE:.metadata.labels.topol
 
 ### Attaching block devices (disks and images)
 
-Block devices can be divided into two types based on how they are connected: static and dynamic (hotplug).
+You can attach disks and images to a virtual machine. They are described as block devices (BlockDevices).
 
-Block devices and their features are shown in the table below:
+Block device types and access modes:
 
-| Block device type     | Comment                                                   |
-| --------------------- | --------------------------------------------------------- |
-| `VirtualImage`        | connected in read-only mode, or as a cdrom for iso images |
-| `ClusterVirtualImage` | connected in read-only mode, or as a cdrom for iso images |
-| `VirtualDisk`         | connects in read/write mode                               |
+| Block device type                                                          | Comment                                                     |
+|----------------------------------------------------------------------------|-------------------------------------------------------------|
+| [VirtualImage](/modules/virtualization/cr.html#virtualimage)               | Connected in read-only mode, or as a CD-ROM for ISO images. |
+| [ClusterVirtualImage](/modules/virtualization/cr.html#clustervirtualimage) | Connected in read-only mode, or as a CD-ROM for ISO images. |
+| [VirtualDisk](/modules/virtualization/cr.html#virtualdisk)                 | Connected in read/write mode.                               |
 
-#### Boot Block Devices
+Two attachment methods are available:
 
-Boot block devices are defined in the virtual machine specification in the `.spec.blockDeviceRefs` block as a list. The order of the devices in this list determines the sequence in which they are loaded. Thus, if a disk or image is specified first, the loader will first try to boot from it. If it fails, the system will go to the next device in the list and try to boot from it. And so on until the first boot loader is detected.
+- Via the VM specification (`.spec.blockDeviceRefs`): Disks are listed in the [VirtualMachine](/modules/virtualization/cr.html#virtualmachine) configuration and boot order is set for them (by position in the list or via the `bootOrder` field). Recommended when configuring the VM manually or via GitOps, or when you need to control boot order (e.g., an ISO for OS installation).
+- Via [VirtualMachineBlockDeviceAttachment](/modules/virtualization/cr.html#virtualmachineblockdeviceattachment) (`vmbda`): Disk is attached via a separate resource and does not participate in boot order. Disks are always attached using the `virtio-scsi` bus regardless of `enableParavirtualization`. Recommended for automation and when you do not have permission to edit the VM.
 
-Changing the composition and order of devices in the `.spec.blockDeviceRefs` block is possible only with a reboot of the virtual machine.
+With `enableParavirtualization: true`, both methods let you attach and detach disks on a running VM without rebooting, if the disk is available on the node where the VM runs. With `enableParavirtualization: false`, the `.spec.blockDeviceRefs` list on a running VM changes only after a reboot; you can still attach and detach disks without rebooting using [VirtualMachineBlockDeviceAttachment](/modules/virtualization/cr.html#virtualmachineblockdeviceattachment) (`vmbda`).
 
-VirtualMachine configuration fragment with statically connected disk and project image:
+{{< alert level="warning" >}}
+For VMs with `enableParavirtualization: false`, the following applies:
+
+- devices in `.spec.blockDeviceRefs` use the SATA bus; changes to the list on a running VM (adding or removing a disk, including an ISO image) take effect after rebooting the VM. Account for this when using the web interface and in automation;
+- disks attached through [VirtualMachineBlockDeviceAttachment](/modules/virtualization/cr.html#virtualmachineblockdeviceattachment) use the `virtio-scsi` bus and can be attached and detached without rebooting the VM; `VirtIO` drivers for the SCSI controller must be installed in the guest OS, otherwise the disk may not appear in the OS even when the `vmbda` resource is created successfully in the cluster.
+{{< /alert >}}
+
+Hot-plugging (hotplug) is only possible if the storage is available on the cluster node where the virtual machine runs. When you create or update a VM, or create a `vmbda`, placement rules (`nodeSelector`, `affinity`, `tolerations`) for the volume, the VM, and the VM class are taken into account: there must be at least one valid combined placement. If the VM is already running on a specific node, a new disk must be available on that node.
+
+#### Attaching via the VM specification
+
+The list of block devices is defined in the `.spec.blockDeviceRefs` field of the [VirtualMachine](/modules/virtualization/cr.html#virtualmachine) resource.
+
+By default, boot order follows the order of devices in the list. You can set it explicitly with the optional `bootOrder` field (smaller value means higher priority). If `bootOrder` is set for at least one device, only devices with `bootOrder` set are included in the boot sequence. Allowed values: integers ≥ 1, unique within the list. When you remove a device from the list, boot order is recalculated for the remaining devices.
+
+Changing the order of devices in the list or their `bootOrder` values takes effect after a VM reboot. For example, you can attach an ISO image for OS installation with the desired boot priority, then remove it from the list after installation. If paravirtualization is disabled (`enableParavirtualization: false`), edits to `.spec.blockDeviceRefs` on a running VM, including for ISO images, apply after rebooting the VM.
+
+Virtual machine configuration fragment with block devices and explicit boot order:
+
+```yaml
+spec:
+  blockDeviceRefs:
+    - kind: VirtualDisk
+      name: <virtual-disk-name>
+      bootOrder: 1
+    - kind: VirtualImage
+      name: <virtual-image-name>
+      bootOrder: 2
+```
+
+To attach a disk to a running virtual machine, add it to the `.spec.blockDeviceRefs` list:
 
 ```yaml
 spec:
@@ -2120,7 +2233,11 @@ spec:
       name: <virtual-disk-name>
     - kind: VirtualImage
       name: <virtual-image-name>
+    - kind: VirtualDisk
+      name: <additional-disk-name>
 ```
+
+To detach a disk, remove it from the list. When `enableParavirtualization: false`, list changes on a running VM take effect after rebooting the VM.
 
 How to work with bootable block devices in the web interface:
 
@@ -2128,17 +2245,20 @@ How to work with bootable block devices in the web interface:
 - Go to the "Virtualization" → "Virtual Machines" section.
 - Select the required VM from the list and click on its name.
 - On the "Configuration" tab, scroll down to the "Disks and Images" section.
-- You can add, extract, delete, resize, and reorder bootable block devices in the "Boot Disks" section.
+- In the "Boot Disks" section you can:
+  - Add: Attach a new disk or image to the VM.
+  - Extract: Detach the device from the VM (the image or disk remains in the project and can be attached again to this or another VM).
+  - Delete: Remove the image or disk resource from the cluster (after deletion it cannot be reused).
+  - Resize: Change the size of the disk.
+  - Reorder: Change the boot order of devices.
 
-#### Additional Block Devices
+#### Attaching via VirtualMachineBlockDeviceAttachment (vmbda)
 
-Additional block devices can be connected and disconnected from a virtual machine that is in a running state without having to reboot it.
+The [VirtualMachineBlockDeviceAttachment](/modules/virtualization/cr.html#virtualmachineblockdeviceattachment) resource attaches and detaches a block device to or from a VM without changing its spec. Suited for automation and scenarios when the user does not have permission to edit the VM.
 
-The `VirtualMachineBlockDeviceAttachment` (`vmbda`) resource is used to connect additional block devices.
+Create a resource that attaches the empty disk `blank-disk` to the virtual machine `linux-vm`:
 
-As an example, create the following share that connects an empty blank-disk disk to a linux-vm virtual machine:
-
-```yaml
+```shell
 d8 k apply -f - <<EOF
 apiVersion: virtualization.deckhouse.io/v1alpha2
 kind: VirtualMachineBlockDeviceAttachment
@@ -2152,15 +2272,15 @@ spec:
 EOF
 ```
 
-After creation, `VirtualMachineBlockDeviceAttachment` can be in the following states (phases):
+After creation, [VirtualMachineBlockDeviceAttachment](/modules/virtualization/cr.html#virtualmachineblockdeviceattachment) can be in the following states:
 
 - `Pending` - waiting for all dependent resources to be ready.
 - `InProgress` - the process of device connection is in progress.
 - `Attached` - the device is connected.
 
-Diagnosing problems with a resource is done by analyzing the information in the `.status.conditions` block
+Diagnosing problems with the resource is done by analyzing the information in the `.status.conditions` block.
 
-Check the state of your resource::
+Check the state of your resource:
 
 ```bash
 d8 k get vmbda attach-blank-disk
@@ -2168,8 +2288,8 @@ d8 k get vmbda attach-blank-disk
 
 Example output:
 
-```txt
-NAME              PHASE      VIRTUAL MACHINE NAME   AGE
+```console
+NAME                PHASE      VIRTUAL MACHINE NAME   AGE
 attach-blank-disk   Attached   linux-vm              3m7s
 ```
 
@@ -2181,14 +2301,14 @@ d8 v ssh cloud@linux-vm --local-ssh --command "lsblk"
 
 Example output:
 
-```txt
+```console
 NAME    MAJ:MIN RM  SIZE RO TYPE MOUNTPOINTS
-sda       8:0    0   10G  0 disk <--- statically mounted linux-vm-root disk
+sda       8:0    0   10G  0 disk <--- statically attached linux-vm-root disk
 |-sda1    8:1    0  9.9G  0 part /
 |-sda14   8:14   0    4M  0 part
 `-sda15   8:15   0  106M  0 part /boot/efi
 sdb       8:16   0    1M  0 disk <--- cloudinit
-sdc       8:32   0 95.9M  0 disk <--- dynamically mounted disk blank-disk
+sdc       8:32   0 95.9M  0 disk <--- dynamically attached disk blank-disk
 ```
 
 To detach the disk from the virtual machine, delete the previously created resource:
@@ -2197,9 +2317,9 @@ To detach the disk from the virtual machine, delete the previously created resou
 d8 k delete vmbda attach-blank-disk
 ```
 
-Attaching images is done by analogy. To do this, specify `VirtualImage` or `ClusterVirtualImage` and the image name as `kind`:
+Attaching images is done by analogy: set the `kind` field to VirtualImage or ClusterVirtualImage and the image name.
 
-```yaml
+```bash
 d8 k apply -f - <<EOF
 apiVersion: virtualization.deckhouse.io/v1alpha2
 kind: VirtualMachineBlockDeviceAttachment
@@ -2219,7 +2339,11 @@ How to work with additional block devices in the web interface:
 - Go to the "Virtualization" → "Virtual Machines" section.
 - Select the required VM from the list and click on its name.
 - On the "Configuration" tab, scroll down to the "Disks and Images" section.
-- You can add, extract, delete, and resize additional block devices in the "Additional Disks" section.
+- In the "Additional Disks" section you can:
+  - Add: Attach a new disk or image to the VM.
+  - Extract: Detach the device from the VM (the image or disk remains in the project and can be attached again to this or another VM).
+  - Delete: Remove the image or disk resource from the cluster (after deletion it cannot be reused).
+  - Resize: Change the size of the disk.
 
 #### Disk naming in guest OS
 
@@ -2296,6 +2420,10 @@ Use stable identifiers instead of `ethX`:
 - **MAC address binding** — in `netplan`, `systemd-networkd`, or `/etc/network/interfaces` configuration (preferred for guaranteed stability)
 
 In configuration files and scripts, use stable interface names (`enpXsY`) or MAC address binding instead of `ethX` names.
+
+{{< alert level="info" >}}
+Predictable interface order works only on guest OS with systemd (e.g. Ubuntu, Debian). On Alpine and other distros without systemd the order may not match.
+{{< /alert >}}
 
 ### Organizing interaction with virtual machines
 
@@ -2850,7 +2978,13 @@ NAME             VIRTUALMACHINEIPADDRESS                              STATUS   A
 ip-10-66-10-14   {"name":"linux-vm-7prpx","namespace":"default"}     Bound    12h
 ```
 
-`VirtualMachineIPAddress` (`vmip`) resource: A project/namespace resource that is responsible for reserving leased IP addresses and binding them to virtual machines. IP addresses can be allocated automatically or by explicit request.
+[`VirtualMachineIPAddress`](/modules/virtualization/cr.html#virtualmachineipaddress) (`vmip`) resource: A project/namespace resource that is responsible for reserving leased IP addresses and binding them to virtual machines. IP addresses can be allocated automatically or by explicit request.
+
+After creation, the [`VirtualMachineIPAddress`](/modules/virtualization/cr.html#virtualmachineipaddress) resource can have the following `Phase` values:
+
+- `Pending`: Resource is being created.
+- `Bound`: [VirtualMachineIPAddress](/modules/virtualization/cr.html#virtualmachineipaddress) is bound to the [VirtualMachineIPAddressLease](/modules/virtualization/cr.html#virtualmachineipaddresslease) resource.
+- `Attached`: [VirtualMachineIPAddress](/modules/virtualization/cr.html#virtualmachineipaddress) is attached to the [VirtualMachine](/modules/virtualization/cr.html#virtualmachine) resource.
 
 By default, an ip address is automatically assigned to a virtual machine from the subnets defined in the module and is assigned to it until it is deleted. You can check the assigned ip address using the command:
 
@@ -2968,13 +3102,37 @@ If you specify the main network, it must be the first entry in the `.spec.networ
 Important considerations when working with additional network interfaces:
 
 - The order of listing networks in `.spec.networks` determines the order in which interfaces are connected inside the virtual machine.
-- Adding or removing additional networks takes effect only after the VM is rebooted.
+- Adding or removing an additional network (`Network` or `ClusterNetwork`) on a running VM is applied live without reboot. ACPI indexes of existing interfaces are preserved across add/remove cycles, so interface names in the guest OS stay stable.
+- Adding or removing the main network (`type: Main`) still requires a VM reboot, because it is tied to the pod's primary network interface and cannot be reconfigured on a running pod.
 - To preserve the order of network interfaces inside the guest operating system, it is recommended to add new networks to the end of the `.spec.networks` list (do not change the order of existing ones).
 - Network security policies (NetworkPolicy) do not apply to additional network interfaces.
 - Network parameters (IP addresses, gateways, DNS, etc.) for additional networks are configured manually from within the guest OS (for example, using Cloud-Init).
 
 {{< alert level="info" >}}
 When configuring network interfaces in the guest OS, use stable identifiers (predictable names `enpXsY` or MAC address binding) instead of `ethX` names. For more details, see the [Network interface naming in guest OS](#network-interface-naming-in-guest-os) section.
+{{< /alert >}}
+
+{{< alert level="info" >}}
+On a Linux guest system with multiple interfaces in the same subnet, the ARP Flux issue may occur, where the kernel responds to ARP requests via any arbitrary interface rather than the one the request was received on, leading to unstable connections and packet loss due to an incorrect MAC address in the router's ARP cache.
+
+To resolve this, set the following parameters to force the system to respond to requests strictly via the interface holding the target IP and to use the correct source address:
+
+```bash
+sysctl -w net.ipv4.conf.all.arp_ignore=1
+sysctl -w net.ipv4.conf.all.arp_announce=2
+```
+
+Cloud-init example:
+
+```yaml
+write_files:
+  - path: /etc/sysctl.d/90-arp-strict.conf
+    content: |
+      net.ipv4.conf.all.arp_ignore=1
+      net.ipv4.conf.all.arp_announce=2
+```
+
+For more details, see the [IP sysctl](https://docs.kernel.org/networking/ip-sysctl.html) documentation.
 {{< /alert >}}
 
 Example of connecting a VM to the main cluster network and the project network `user-net`:
@@ -3579,6 +3737,12 @@ USB device passthrough is available only in the **Enterprise Edition (EE)** of t
 
 The virtualization module supports USB device passthrough to virtual machines using DRA (Dynamic Resource Allocation). This section describes how to use USB devices with virtual machines.
 
+USB device passthrough requires:
+
+- `containerd v2`: Detailed requirements for cluster nodes are described in the [`defaultCRI`](/products/kubernetes-platform/documentation/v1/reference/api/cr.html#clusterconfiguration-defaultcri) parameter.
+- [Kubernetes](/products/kubernetes-platform/documentation/v1/reference/supported_versions.html#kubernetes) version 1.34 or higher.
+- [Deckhouse Kubernetes Platform (DKP)](https://releases.deckhouse.io/) version 1.75 or higher.
+
 ### Overview
 
 The module provides two custom resources for managing USB devices:
@@ -3602,7 +3766,7 @@ USB device passthrough follows a defined lifecycle — from device discovery on 
 
 The following steps describe the minimal workflow for attaching a USB device to a virtual machine:
 
-1. Connect the USB device to a cluster node. 
+1. Connect the USB device to a cluster node.
 1. Verify that a NodeUSBDevice resource has been created:
 
    ```bash
@@ -3734,6 +3898,7 @@ The [USBDevice](/modules/virtualization/cr.html#usbdevice) resource provides sta
 - **Attached**: Indicates whether the device is attached to a virtual machine.
   - `AttachedToVirtualMachine`: Device is attached to a VM.
   - `Available`: Device is available for attachment.
+  - `NoFreeUSBIPPort`: Device is requested by a VM but cannot be attached because there are no free USBIP ports on the target node. In this case, `Attached=False`.
 
 ### Attaching USB Device to VM
 
@@ -3759,7 +3924,7 @@ The USB device is automatically forwarded to the node where the virtual machine 
 {{< /alert >}}
 
 {{< alert level="warning" >}}
-If a virtual machine with an attached USB device is migrated to another node, the USB device is automatically detached for the entire duration of the migration. After a successful migration, the device is forwarded to the new node again and reattached to the VM. If the migration fails, the device is reattached on the original node.
+During VM migration, the USB device briefly disconnects and reconnects on the new node when the VM switches to it. If migration fails, the device will remain on the original node.
 {{< /alert >}}
 
 ### Viewing USB Device Details
@@ -3809,7 +3974,7 @@ Status:
 ```
 
 {{< alert level="info" >}}
-If a USB device is physically disconnected from the node, the `Attached` condition becomes `False`.  
+If a USB device is physically disconnected from the node, the `Attached` condition becomes `False`.
 Both `USBDevice` and `NodeUSBDevice` resources update their status conditions to indicate that the device is no longer present on the host.
 {{< /alert >}}
 
@@ -3849,4 +4014,3 @@ If you are exporting data from a machine other than a cluster node (for example,
 {{< alert level="info" >}}
 To import a downloaded disk back into the cluster, upload it as an [image](#load-an-image-from-the-command-line) or as a [disk](#upload-a-disk-from-the-command-line).
 {{< /alert >}}
-

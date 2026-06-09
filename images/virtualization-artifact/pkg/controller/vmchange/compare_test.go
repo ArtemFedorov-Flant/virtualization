@@ -21,8 +21,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/component-base/featuregate"
 	"sigs.k8s.io/yaml"
 
+	"github.com/deckhouse/virtualization-controller/pkg/featuregates"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 )
 
@@ -31,6 +33,7 @@ func TestActionRequiredOnCompare(t *testing.T) {
 		title       string
 		currentSpec string
 		desiredSpec string
+		features    []featuregate.Feature
 		assertFn    func(t *testing.T, changes SpecChanges)
 	}{
 		{
@@ -43,6 +46,7 @@ cpu:
 cpu:
   cores: 3
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
 				requirePathOperation("cpu.cores", ChangeReplace),
@@ -60,13 +64,14 @@ cpu:
   cores: 2
   coreFraction: 40%
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
 				requirePathOperation("cpu.coreFraction", ChangeReplace),
 			),
 		},
 		{
-			"restart on cpu section change",
+			"restart on cpu section change when hotplug is disabled",
 			`
 cpu:
   cores: 2
@@ -77,8 +82,27 @@ cpu:
   cores: 6
   coreFraction: 40%
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
+				requirePathOperation("cpu", ChangeReplace),
+			),
+		},
+		{
+			"immediate apply on cpu section change when hotplug is enabled",
+			`
+cpu:
+  cores: 2
+  coreFraction: 60%
+`,
+			`
+cpu:
+  cores: 6
+  coreFraction: 40%
+`,
+			[]featuregate.Feature{featuregates.HotplugCPUWithLiveMigration},
+			assertChanges(
+				actionRequired(ActionApplyImmediate),
 				requirePathOperation("cpu", ChangeReplace),
 			),
 		},
@@ -93,6 +117,7 @@ cpu:
   cores: 2
   coreFraction: 100%
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionNone),
 				requirePathOperation("cpu.coreFraction", ChangeAdd),
@@ -109,74 +134,178 @@ cpu:
 cpu:
   cores: 2
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionNone),
 				requirePathOperation("cpu.coreFraction", ChangeRemove),
 			),
 		},
 		{
-			"restart on memory.size change",
+			"restart on memory.size change: no hotplug",
 			`
 memory:
-  size: 2Gi
+  size: 256Mi
 `,
 			`
 memory:
-  size: 1Gi
+  size: 512Mi
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
 				requirePathOperation("memory.size", ChangeReplace),
 			),
 		},
 		{
-			"restart on blockDeviceRefs section add",
+			"restart on memory.size change: enable hotplug",
+			`
+memory:
+  size: 384Mi
+`,
+			`
+memory:
+  size: 2Gi
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionRestart),
+				requirePathOperation("memory.size", ChangeReplace),
+			),
+		},
+		{
+			"restart on memory.size change: disable hotplug",
+			`
+memory:
+  size: 3Gi
+`,
+			`
+memory:
+  size: 128Mi
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionRestart),
+				requirePathOperation("memory.size", ChangeReplace),
+			),
+		},
+		{
+			"immediate apply on memory.size increase when hotplug is enabled",
+			`
+memory:
+  size: 2Gi
+`,
+			`
+memory:
+  size: 4Gi
+`,
+			[]featuregate.Feature{featuregates.HotplugMemoryWithLiveMigration},
+			assertChanges(
+				actionRequired(ActionApplyImmediate),
+				requirePathOperation("memory.size", ChangeReplace),
+			),
+		},
+		{
+			"restart on memory.size increase when hotplug is disabled",
+			`
+memory:
+  size: 2Gi
+`,
+			`
+memory:
+  size: 4Gi
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionRestart),
+				requirePathOperation("memory.size", ChangeReplace),
+			),
+		},
+		{
+			"restart on memory.size reduce when hotplug is enabled",
+			`
+memory:
+  size: 4Gi
+`,
+			`
+memory:
+  size: 2Gi
+`,
+			[]featuregate.Feature{featuregates.HotplugMemoryWithLiveMigration},
+			assertChanges(
+				actionRequired(ActionRestart),
+				requirePathOperation("memory.size", ChangeReplace),
+			),
+		},
+		{
+			"restart on memory.size reduce when hotplug is disabled",
+			`
+memory:
+  size: 4Gi
+`,
+			`
+memory:
+  size: 2Gi
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionRestart),
+				requirePathOperation("memory.size", ChangeReplace),
+			),
+		},
+		{
+			"apply immediate on blockDeviceRefs section add",
 			``,
 			`
 blockDeviceRefs:
 - kind: VirtualImage
   name: linux
 `,
+			nil,
 			assertChanges(
-				actionRequired(ActionRestart),
+				actionRequired(ActionApplyImmediate),
 				requirePathOperation("blockDeviceRefs", ChangeAdd),
 			),
 		},
 		{
-			"restart on blockDeviceRefs section remove",
+			"apply immediate on blockDeviceRefs section remove",
 			`
 blockDeviceRefs:
 - kind: VirtualImage
   name: linux
 `,
 			``,
+			nil,
 			assertChanges(
-				actionRequired(ActionRestart),
+				actionRequired(ActionApplyImmediate),
 				requirePathOperation("blockDeviceRefs", ChangeRemove),
 			),
 		},
 		{
-			"restart on blockDeviceRefs add disk",
+			"apply immediate on blockDeviceRefs add disk",
 			`
+enableParavirtualization: true
 blockDeviceRefs:
 - kind: VirtualImage
   name: linux
 `,
 			`
+enableParavirtualization: true
 blockDeviceRefs:
 - kind: VirtualDisk
   name: linux
 - kind: VirtualImage
   name: linux
 `,
+			nil,
 			assertChanges(
-				actionRequired(ActionRestart),
+				actionRequired(ActionApplyImmediate),
 				requirePathOperation("blockDeviceRefs.0", ChangeAdd),
 			),
 		},
 		{
-			"restart on blockDeviceRefs remove disk",
+			"apply immediate on blockDeviceRefs remove disk",
 			`
+enableParavirtualization: true
 blockDeviceRefs:
 - kind: VirtualDisk
   name: linux
@@ -184,18 +313,43 @@ blockDeviceRefs:
   name: linux
 `,
 			`
+enableParavirtualization: true
 blockDeviceRefs:
 - kind: VirtualImage
   name: linux
 `,
+			nil,
+			assertChanges(
+				actionRequired(ActionApplyImmediate),
+				requirePathOperation("blockDeviceRefs.0", ChangeRemove),
+			),
+		},
+		{
+			"restart on blockDeviceRefs remove disk with paravirt disabled",
+			`
+enableParavirtualization: false
+blockDeviceRefs:
+- kind: VirtualDisk
+  name: linux
+- kind: VirtualImage
+  name: linux
+`,
+			`
+enableParavirtualization: false
+blockDeviceRefs:
+- kind: VirtualImage
+  name: linux
+`,
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
 				requirePathOperation("blockDeviceRefs.0", ChangeRemove),
 			),
 		},
 		{
-			"restart on blockDeviceRefs change order",
+			"apply immediate on blockDeviceRefs change order",
 			`
+enableParavirtualization: true
 blockDeviceRefs:
 - kind: VirtualImage
   name: linux
@@ -203,21 +357,24 @@ blockDeviceRefs:
   name: linux
 `,
 			`
+enableParavirtualization: true
 blockDeviceRefs:
 - kind: VirtualDisk
   name: linux
 - kind: VirtualImage
   name: linux
 `,
+			nil,
 			assertChanges(
-				actionRequired(ActionRestart),
+				actionRequired(ActionApplyImmediate),
 				requirePathOperation("blockDeviceRefs.0", ChangeReplace),
 				requirePathOperation("blockDeviceRefs.1", ChangeReplace),
 			),
 		},
 		{
-			"restart on blockDeviceRefs change order :: bigger",
+			"apply immediate on blockDeviceRefs change order :: bigger",
 			`
+enableParavirtualization: true
 blockDeviceRefs:
 - kind: VirtualImage
   name: linux
@@ -232,6 +389,7 @@ blockDeviceRefs:
 `,
 			// Change order: 12345 -> 25341
 			`
+enableParavirtualization: true
 blockDeviceRefs:
 - kind: VirtualDisk
   name: linux
@@ -244,8 +402,9 @@ blockDeviceRefs:
 - kind: VirtualImage
   name: linux
 `,
+			nil,
 			assertChanges(
-				actionRequired(ActionRestart),
+				actionRequired(ActionApplyImmediate),
 				requirePathOperation("blockDeviceRefs.0", ChangeReplace),
 				requirePathOperation("blockDeviceRefs.1", ChangeReplace),
 				requirePathOperation("blockDeviceRefs.4", ChangeReplace),
@@ -261,6 +420,7 @@ provisioning:
   userData: |
     #cloudinit
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
 				requirePathOperation("provisioning", ChangeAdd),
@@ -276,6 +436,7 @@ provisioning:
     name: cloud-init-secret
 `,
 			"",
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
 				requirePathOperation("provisioning", ChangeRemove),
@@ -296,6 +457,7 @@ provisioning:
   userData: |
     #cloudinit
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
 				requirePathOperation("provisioning", ChangeReplace),
@@ -317,6 +479,7 @@ provisioning:
     kind: Secret
     name: provisioning-secret
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
 				requirePathOperation("provisioning.userDataRef.name", ChangeReplace),
@@ -330,6 +493,7 @@ enableParavirtualization: true
 			`
 enableParavirtualization: false
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
 				requirePathOperation("enableParavirtualization", ChangeReplace),
@@ -343,6 +507,7 @@ enableParavirtualization: false
 			`
 enableParavirtualization: true
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionRestart),
 				requirePathOperation("enableParavirtualization", ChangeReplace),
@@ -364,8 +529,158 @@ networks:
   name: net1
   id: 2
 `,
+			nil,
 			assertChanges(
 				actionRequired(ActionNone),
+				requirePathOperation("networks", ChangeReplace),
+			),
+		},
+		{
+			"apply immediate when adding non-main network to nil networks",
+			``,
+			`
+networks:
+- type: Main
+  id: 1
+- type: ClusterNetwork
+  name: additional
+  id: 2
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionApplyImmediate),
+				requirePathOperation("networks", ChangeAdd),
+			),
+		},
+		{
+			"apply immediate when adding non-main network to existing main",
+			`
+networks:
+- type: Main
+  id: 1
+`,
+			`
+networks:
+- type: Main
+  id: 1
+- type: ClusterNetwork
+  name: additional
+  id: 2
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionApplyImmediate),
+				requirePathOperation("networks", ChangeReplace),
+			),
+		},
+		{
+			"apply immediate when removing non-main network",
+			`
+networks:
+- type: Main
+  id: 1
+- type: Network
+  name: net1
+  id: 2
+`,
+			`
+networks:
+- type: Main
+  id: 1
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionApplyImmediate),
+				requirePathOperation("networks", ChangeReplace),
+			),
+		},
+		{
+			"restart when main network is removed",
+			`
+networks:
+- type: Main
+  id: 1
+- type: Network
+  name: net1
+  id: 2
+`,
+			`
+networks:
+- type: Network
+  name: net1
+  id: 2
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionRestart),
+				requirePathOperation("networks", ChangeReplace),
+			),
+		},
+		{
+			"apply immediate when removing non-main network from VM without main",
+			`
+networks:
+- type: ClusterNetwork
+  name: net1
+  id: 2
+- type: ClusterNetwork
+  name: net2
+  id: 3
+`,
+			`
+networks:
+- type: ClusterNetwork
+  name: net1
+  id: 2
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionApplyImmediate),
+				requirePathOperation("networks", ChangeReplace),
+			),
+		},
+		{
+			"apply immediate when adding non-main network to VM without main",
+			`
+networks:
+- type: ClusterNetwork
+  name: net1
+  id: 2
+`,
+			`
+networks:
+- type: ClusterNetwork
+  name: net1
+  id: 2
+- type: ClusterNetwork
+  name: net2
+  id: 3
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionApplyImmediate),
+				requirePathOperation("networks", ChangeReplace),
+			),
+		},
+		{
+			"restart when only-non-main spec gains main network",
+			`
+networks:
+- type: ClusterNetwork
+  name: net1
+  id: 2
+`,
+			`
+networks:
+- type: Main
+  id: 1
+- type: ClusterNetwork
+  name: net1
+  id: 2
+`,
+			nil,
+			assertChanges(
+				actionRequired(ActionRestart),
 				requirePathOperation("networks", ChangeReplace),
 			),
 		},
@@ -377,7 +692,12 @@ networks:
 			currentSpec := loadVMSpec(t, tt.currentSpec)
 			desiredSpec := loadVMSpec(t, tt.desiredSpec)
 
-			changes = CompareVMSpecs(currentSpec, desiredSpec)
+			gate := featuregates.Default()
+			if len(tt.features) > 0 {
+				gate = newFeatureGate(t, tt.features...)
+			}
+
+			changes = NewVMSpecComparator(gate).Compare(currentSpec, desiredSpec)
 
 			defer func() {
 				if t.Failed() {
@@ -388,6 +708,26 @@ networks:
 			tt.assertFn(t, changes)
 		})
 	}
+}
+
+// Test ApplyImmediate to Restart upgraders.
+func TestUpgradeHotplugComputeChangesToRestart(t *testing.T) {
+	const cpuReason = "cpu restart reason"
+
+	changes := SpecChanges{}
+	changes.Add(
+		FieldChange{Path: "cpu.cores", ActionRequired: ActionApplyImmediate, RestartMessage: cpuReason},
+		FieldChange{Path: "memory.size", ActionRequired: ActionApplyImmediate},
+		FieldChange{Path: "blockDeviceRefs.0", ActionRequired: ActionApplyImmediate},
+	)
+
+	changes.UpgradeHotplugComputeChangesToRestart()
+	changes.UpgradeBlockDeviceChangesToRestart()
+
+	require.Equal(t, ActionRestart, changes.GetAll()[0].ActionRequired)
+	require.Equal(t, cpuReason, changes.GetAll()[0].RestartMessage)
+	require.Equal(t, ActionRestart, changes.GetAll()[1].ActionRequired)
+	require.Equal(t, ActionRestart, changes.GetAll()[2].ActionRequired)
 }
 
 func loadVMSpec(t *testing.T, inYAML string) *v1alpha2.VirtualMachineSpec {
@@ -447,4 +787,24 @@ func changesToYAML(changes SpecChanges) string {
 
 	res, _ := yaml.Marshal(status)
 	return string(res)
+}
+
+func newFeatureGate(t *testing.T, enabled ...featuregate.Feature) featuregate.FeatureGate {
+	t.Helper()
+
+	gate, setFromMap, err := featuregates.NewUnlocked()
+	if err != nil {
+		t.Fatalf("failed to create feature gate: %v", err)
+	}
+
+	featureMap := map[string]bool{}
+	for _, feature := range enabled {
+		featureMap[string(feature)] = true
+	}
+
+	if err = setFromMap(featureMap); err != nil {
+		t.Fatalf("failed to set USB feature gate: %v", err)
+	}
+
+	return gate
 }

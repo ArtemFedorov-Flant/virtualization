@@ -60,14 +60,18 @@ type D8Virtualization interface {
 	StopVM(vmName string, opts SSHOptions) *executor.CMDResult
 	StartVM(vmName string, opts SSHOptions) *executor.CMDResult
 	RestartVM(vmName string, opts SSHOptions) *executor.CMDResult
-	DataExportDownload(resourceType, name string, opts DataExportOptions) *executor.CMDResult
+	DataExportDownload(resourceType, name string, opts DataExportOptions) error
 }
 
 type DataExportOptions struct {
 	Namespace  string
 	OutputFile string
+	// SourcePath is the file path inside the export (e.g. disk.img for filesystem-backed volumes).
+	// When set, it is passed as a positional argument after -n and before -o.
+	SourcePath string
 	Timeout    time.Duration
 	Publish    bool
+	Cleanup    bool
 }
 
 func NewD8Virtualization(conf D8VirtualizationConf) (*D8VirtualizationCMD, error) {
@@ -97,7 +101,7 @@ func (v D8VirtualizationCMD) SSHCommand(vmName, command string, opts SSHOptions)
 	}
 
 	localSSHOpts := "--local-ssh-opts='-o StrictHostKeyChecking=no' --local-ssh-opts='-o UserKnownHostsFile=/dev/null' --local-ssh-opts='-o LogLevel=ERROR'"
-	localSSHOpts = fmt.Sprintf("%s --local-ssh-opts='-o ConnectTimeout=%s'", localSSHOpts, timeout.String())
+	localSSHOpts = fmt.Sprintf("%s --local-ssh-opts='-o ServerAliveInterval=15' --local-ssh-opts='-o ServerAliveCountMax=8' --local-ssh-opts='-o ConnectTimeout=10'", localSSHOpts)
 
 	cmd := fmt.Sprintf("%s ssh %s -c '%s' --local-ssh=true %s", v.cmd, vmName, command, localSSHOpts)
 	cmd = v.addNamespace(cmd, opts.Namespace)
@@ -165,7 +169,7 @@ func (v D8VirtualizationCMD) RestartVM(vmName string, opts SSHOptions) *executor
 	return v.ExecContext(ctx, cmd)
 }
 
-func (v D8VirtualizationCMD) DataExportDownload(resourceType, name string, opts DataExportOptions) *executor.CMDResult {
+func (v D8VirtualizationCMD) DataExportDownload(resourceType, name string, opts DataExportOptions) error {
 	timeout := LongTimeout
 	if opts.Timeout != 0 {
 		timeout = opts.Timeout
@@ -173,6 +177,10 @@ func (v D8VirtualizationCMD) DataExportDownload(resourceType, name string, opts 
 
 	cmd := fmt.Sprintf("d8 data export download %s/%s", resourceType, name)
 	cmd = v.addNamespace(cmd, opts.Namespace)
+
+	if opts.SourcePath != "" {
+		cmd = fmt.Sprintf("%s %s", cmd, opts.SourcePath)
+	}
 
 	if opts.OutputFile != "" {
 		cmd = fmt.Sprintf("%s -o %s", cmd, opts.OutputFile)
@@ -182,15 +190,24 @@ func (v D8VirtualizationCMD) DataExportDownload(resourceType, name string, opts 
 		cmd = fmt.Sprintf("%s --publish", cmd)
 	}
 
-	// d8 data export download always returns exit code 0 even on errors,
-	// so we pipe output through grep to check for success message.
-	// grep -q returns non-zero exit code if pattern not found.
-	cmd = fmt.Sprintf(`echo y | %s 2>&1 | grep -q "All files have been downloaded"`, cmd)
+	if opts.Cleanup {
+		cmd = fmt.Sprintf("%s --cleanup", cmd)
+	}
 
+	cmd = fmt.Sprintf("%s 2>&1", cmd)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	return v.ExecContext(ctx, cmd)
+	res := v.ExecContext(ctx, cmd)
+	if res.Error() != nil {
+		return fmt.Errorf("failed to execute command `%s`: %w:\n%s", cmd, res.Error(), res.StdOut())
+	}
+
+	if strings.Contains(res.StdOut(), "All files have been downloaded") {
+		return nil
+	}
+
+	return fmt.Errorf("failed to export data:\n%s\n%s\n%s", cmd, res.StdOut(), res.StdErr())
 }
 
 func (v D8VirtualizationCMD) addNamespace(cmd, ns string) string {

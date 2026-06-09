@@ -17,6 +17,8 @@ limitations under the License.
 package service
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
@@ -272,14 +274,47 @@ func (s StatService) IsImportStarted(ownerUID types.UID, pod *corev1.Pod) bool {
 	return progress.ProgressRaw() > 0
 }
 
-func (s StatService) IsUploaderReady(pod *corev1.Pod, svc *corev1.Service, ing *netv1.Ingress) bool {
+func (s StatService) IsUploaderReady(pod *corev1.Pod, svc *corev1.Service, ing *netv1.Ingress, tlsSecret *corev1.Secret) (bool, error) {
 	if pod == nil || svc == nil || ing == nil {
-		return false
+		return false, nil
 	}
 
-	ingressIsOK := ing.Annotations[annotations.AnnUploadPath] != "" || ing.Annotations[annotations.AnnUploadURLDeprecated] != ""
+	if !podutil.IsPodReady(pod) {
+		return false, nil
+	}
 
-	return podutil.IsPodRunning(pod) && podutil.IsPodStarted(pod) && ingressIsOK
+	uploadURL, ok := ing.Annotations[annotations.AnnUploadURL]
+	if ok && uploadURL != "" {
+		certPool, err := x509.SystemCertPool()
+		if err != nil {
+			certPool = x509.NewCertPool()
+		}
+
+		if tlsSecret != nil {
+			if certData, ok := tlsSecret.Data["tls.crt"]; ok && len(certData) > 0 {
+				certPool.AppendCertsFromPEM(certData)
+			}
+		}
+
+		tr := &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: certPool},
+		}
+		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
+
+		response, err := client.Get(uploadURL)
+		if err != nil {
+			return false, fmt.Errorf("failed to get upload server status: %w", err)
+		}
+		defer response.Body.Close()
+
+		if response.StatusCode == http.StatusOK {
+			return true, nil
+		}
+
+		return false, nil
+	}
+
+	return ing.Annotations[annotations.AnnUploadPath] != "" || ing.Annotations[annotations.AnnUploadURLDeprecated] != "", nil
 }
 
 func (s StatService) IsUploadStarted(ownerUID types.UID, pod *corev1.Pod) bool {

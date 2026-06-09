@@ -20,12 +20,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/component-base/featuregate"
 	virtv1 "kubevirt.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -33,6 +37,7 @@ import (
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
 	"github.com/deckhouse/virtualization-controller/pkg/common/network"
 	"github.com/deckhouse/virtualization-controller/pkg/common/object"
+	"github.com/deckhouse/virtualization-controller/pkg/common/patch"
 	vmutil "github.com/deckhouse/virtualization-controller/pkg/common/vm"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/conditions"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/kvbuilder"
@@ -48,15 +53,24 @@ import (
 
 const nameSyncKvvmHandler = "SyncKvvmHandler"
 
+var errWaitForNetworkReady = errors.New("wait for SDN to configure network interfaces on the pod")
+
 type syncVolumesService interface {
 	SyncVolumes(ctx context.Context, s state.VirtualMachineState, restartRequired bool) (reconcile.Result, error)
 }
 
-func NewSyncKvvmHandler(dvcrSettings *dvcr.Settings, client client.Client, recorder eventrecord.EventRecorderLogger, syncVolumesService syncVolumesService) *SyncKvvmHandler {
+func NewSyncKvvmHandler(
+	dvcrSettings *dvcr.Settings,
+	client client.Client,
+	recorder eventrecord.EventRecorderLogger,
+	featureGate featuregate.FeatureGate,
+	syncVolumesService syncVolumesService,
+) *SyncKvvmHandler {
 	return &SyncKvvmHandler{
 		dvcrSettings:       dvcrSettings,
 		client:             client,
 		recorder:           recorder,
+		featureGate:        featureGate,
 		syncVolumesService: syncVolumesService,
 	}
 }
@@ -65,6 +79,7 @@ type SyncKvvmHandler struct {
 	client             client.Client
 	recorder           eventrecord.EventRecorderLogger
 	dvcrSettings       *dvcr.Settings
+	featureGate        featuregate.FeatureGate
 	syncVolumesService syncVolumesService
 }
 
@@ -138,6 +153,14 @@ func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineStat
 		lastClassAppliedSpec := h.loadClassLastAppliedSpec(class, kvvm)
 		changes = h.detectSpecChanges(ctx, kvvm, &current.Spec, lastAppliedSpec)
 		if !changes.IsEmpty() {
+			kvvmi, kvvmiErr := s.KVVMI(ctx)
+			if kvvmiErr == nil && hasNonHotpluggableVolumes(kvvmi) {
+				changes.UpgradeBlockDeviceChangesToRestart()
+			}
+			// Require restart for CPU and memory changes if VM is non migratable.
+			if h.isVMNonMigratable(current) {
+				changes.UpgradeHotplugComputeChangesToRestart()
+			}
 			allChanges.Add(changes.GetAll()...)
 		}
 		if class != nil {
@@ -180,7 +203,8 @@ func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineStat
 
 	// 3. Create or update KVVM.
 	synced, kvvmSyncErr := h.syncKVVM(ctx, s, allChanges)
-	if kvvmSyncErr != nil {
+	waitForNetwork := errors.Is(kvvmSyncErr, errWaitForNetworkReady)
+	if kvvmSyncErr != nil && !waitForNetwork {
 		errs = errors.Join(errs, fmt.Errorf("failed to sync the internal virtual machine: %w", kvvmSyncErr))
 	}
 
@@ -191,6 +215,11 @@ func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineStat
 
 	// 4. Set ConfigurationApplied condition.
 	switch {
+	case waitForNetwork:
+		cbConfApplied.
+			Status(metav1.ConditionFalse).
+			Reason(vmcondition.ReasonConfigurationNotApplied).
+			Message("Waiting for SDN to configure network interfaces on the pod.")
 	case kvvmSyncErr != nil:
 		h.recorder.Event(current, corev1.EventTypeWarning, v1alpha2.ReasonErrVmNotSynced, kvvmSyncErr.Error())
 		cbConfApplied.
@@ -203,10 +232,15 @@ func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineStat
 			Status(metav1.ConditionFalse).
 			Reason(vmcondition.ReasonConfigurationNotApplied).
 			Message("Waiting for the user to restart in order to apply the configuration changes.")
+		restartMessages := changes.GetRestartMessages()
+		additionalMessage := ""
+		if len(restartMessages) > 0 {
+			additionalMessage = strings.Join(restartMessages, " ")
+		}
 		cbAwaitingRestart.
 			Status(metav1.ConditionTrue).
 			Reason(vmcondition.ReasonChangesPendingRestart).
-			Message("Waiting for the user to restart in order to apply the configuration changes.")
+			Message("Waiting for the user to restart in order to apply the configuration changes. " + additionalMessage)
 	case classChanged:
 		h.recorder.Event(current, corev1.EventTypeNormal, v1alpha2.ReasonErrRestartAwaitingChanges, "Restart required to propagate changes from the vmclass spec")
 		cbConfApplied.
@@ -244,6 +278,9 @@ func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineStat
 	if migrateVolumesErr != nil {
 		errs = errors.Join(errs, fmt.Errorf("failed to sync migrating volumes: %w", migrateVolumesErr))
 	}
+	if waitForNetwork && result.RequeueAfter == 0 {
+		result.RequeueAfter = 5 * time.Second
+	}
 	return result, errs
 }
 
@@ -252,7 +289,7 @@ func (h *SyncKvvmHandler) Name() string {
 }
 
 func (h *SyncKvvmHandler) isWaiting(vm *v1alpha2.VirtualMachine) bool {
-	return !checkVirtualMachineConfiguration(vm)
+	return !virtualMachineDependenciesAreReady(vm)
 }
 
 func (h *SyncKvvmHandler) syncKVVM(ctx context.Context, s state.VirtualMachineState, allChanges vmchange.SpecChanges) (bool, error) {
@@ -298,24 +335,14 @@ func (h *SyncKvvmHandler) syncKVVM(ctx context.Context, s state.VirtualMachineSt
 		}
 		return true, nil
 	case h.isVMStopped(s.VirtualMachine().Current(), kvvm, pod):
-		// KVVM must be updated when the VM is stopped because all its components,
-		//  like VirtualDisk and other resources,
-		//  can be changed during the restoration process.
+		// KVVM should be updated when VM become stopped.
+		// It is safe to update KVVM at this point in general and also all related resources
+		// can be changed during the restoration process: e.g. VirtualDisks, VMIPs, etc.
 		// For example, the PVC of the VirtualDisk will be changed,
 		//  and the volume with this PVC must be updated in the KVVM specification.
-		hasVMChanges, err := h.detectVMSpecChanges(ctx, s)
+		err := h.updateKVVM(ctx, s)
 		if err != nil {
-			return false, fmt.Errorf("detect changes on the stopped internal virtual machine: %w", err)
-		}
-		hasVMClassChanges, err := h.detectVMClassSpecChanges(ctx, s)
-		if err != nil {
-			return false, fmt.Errorf("detect changes on the stopped internal virtual machine: %w", err)
-		}
-		if hasVMChanges || hasVMClassChanges {
-			err := h.updateKVVM(ctx, s)
-			if err != nil {
-				return false, fmt.Errorf("update stopped internal virtual machine: %w", err)
-			}
+			return false, fmt.Errorf("update internal virtual machine in 'Stopped' state: %w", err)
 		}
 		return true, nil
 	case h.hasNoneDisruptiveChanges(s.VirtualMachine().Current(), kvvm, kvvmi, allChanges):
@@ -327,6 +354,15 @@ func (h *SyncKvvmHandler) syncKVVM(ctx context.Context, s state.VirtualMachineSt
 
 		return true, nil
 	case allChanges.IsEmpty():
+		outOfSync, err := h.networksOutOfSync(ctx, s, kvvm)
+		if err != nil {
+			return false, fmt.Errorf("check network sync: %w", err)
+		}
+		if outOfSync {
+			if err := h.applyNetworkReadinessSync(ctx, s); err != nil {
+				return false, fmt.Errorf("apply network readiness sync: %w", err)
+			}
+		}
 		return true, nil
 	default:
 		// Delay changes propagation to KVVM until user restarts VM.
@@ -370,18 +406,69 @@ func (h *SyncKvvmHandler) updateKVVM(ctx context.Context, s state.VirtualMachine
 		return fmt.Errorf("the virtual machine is empty, please report a bug")
 	}
 
-	kvvm, err := MakeKVVMFromVMSpec(ctx, s)
+	newKVVM, err := MakeKVVMFromVMSpec(ctx, s)
 	if err != nil {
-		return fmt.Errorf("failed to prepare the internal virtual machine: %w", err)
+		return fmt.Errorf("update internal virtual machine: make kvvm from the virtual machine spec: %w", err)
 	}
 
-	if err = h.client.Update(ctx, kvvm); err != nil {
-		return fmt.Errorf("failed to create the internal virtual machine: %w", err)
+	currentKVVM, err := s.KVVM(ctx)
+	if err != nil {
+		return fmt.Errorf("get current kvvm: %w", err)
 	}
 
-	log.Info("Update KubeVirt VM done", "name", kvvm.Name)
-	log.Debug("Update KubeVirt VM done", "name", kvvm.Name, "kvvm", kvvm)
+	// Check for changes to skip unneeded updated.
+	isChanged := IsKVVMChanged(currentKVVM, newKVVM)
 
+	if isChanged {
+		// Update can't handle proper reset of memory fields, so patch-after-update:
+		// (1) make memory copy, (2) reset memory in newKVVM and (3) patch memory field after update.
+		domainMemory := saveKVVMDomainMemoryForPatching(currentKVVM, newKVVM)
+		if domainMemory != nil {
+			newKVVM.Spec.Template.Spec.Domain.Memory = currentKVVM.Spec.Template.Spec.Domain.Memory
+		}
+
+		if err = h.client.Update(ctx, newKVVM); err != nil {
+			return fmt.Errorf("update internal virtual machine: %w", err)
+		}
+
+		log.Info("Update internal virtual machine done", "name", newKVVM.Name)
+		log.Debug("Update internal virtual machine done", "name", newKVVM.Name, "kvvm", newKVVM)
+
+		if domainMemory != nil {
+			jsonPatch := patch.JSONPatch{}
+			// Removing memory.maxGuest is not enough, replace memory.guest is needed to pass the vm-validator webhook.
+			jsonPatch.Append(
+				patch.WithRemove("/spec/template/spec/domain/memory/maxGuest"),
+				patch.WithReplace("/spec/template/spec/domain/memory/guest", domainMemory.Guest.String()),
+			)
+			patchBytes, err := jsonPatch.Bytes()
+			if err != nil {
+				return fmt.Errorf("prepare json patch for internal virtual machine: %w", err)
+			}
+			if err = h.client.Patch(ctx, newKVVM, client.RawPatch(types.JSONPatchType, patchBytes)); err != nil {
+				return fmt.Errorf("patch internal virtual machine before update: %w", err)
+			}
+		}
+	} else {
+		log.Debug("Update internal virtual machine is not needed", "name", newKVVM.Name, "kvvm", newKVVM)
+	}
+
+	return nil
+}
+
+// saveKVVMDomainMemoryForPatching returns copy of domain memory if maxGuest becomes 0.
+//
+// Note: maxGuest=0 is an invalid value for the vm-validator webhook,
+// kvbuilder sets maxGuest to 0 to indicate that KVVM needs to be patched
+// to clear maxGuest value: it is not possible to clear the value with the Update
+// once it was set previously.
+func saveKVVMDomainMemoryForPatching(prevKVVM, newKVVM *virtv1.VirtualMachine) *virtv1.Memory {
+	prevMemory := prevKVVM.Spec.Template.Spec.Domain.Memory
+	newMemory := newKVVM.Spec.Template.Spec.Domain.Memory
+	if newMemory != nil && newMemory.MaxGuest != nil && newMemory.MaxGuest.IsZero() &&
+		prevMemory != nil && prevMemory.MaxGuest != nil && !prevMemory.MaxGuest.IsZero() {
+		return newMemory.DeepCopy()
+	}
 	return nil
 }
 
@@ -407,7 +494,7 @@ func MakeKVVMFromVMSpec(ctx context.Context, s state.VirtualMachineState) (*virt
 	bdState := NewBlockDeviceState(s)
 	err = bdState.Reload(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to relaod blockdevice state for the virtual machine: %w", err)
+		return nil, fmt.Errorf("failed to reload blockdevice state for the virtual machine: %w", err)
 	}
 	class, err := s.Class(ctx)
 	if err != nil {
@@ -432,13 +519,40 @@ func MakeKVVMFromVMSpec(ctx context.Context, s state.VirtualMachineState) (*virt
 		return nil, err
 	}
 
-	networkSpec := network.CreateNetworkSpec(current, vmmacs)
-
-	// Create kubevirt VirtualMachine resource from d8 VirtualMachine spec.
-	err = kvbuilder.ApplyVirtualMachineSpec(kvvmBuilder, current, bdState.VDByName, bdState.VIByName, bdState.CVIByName, class, ipAddress, networkSpec)
+	filteredVM, err := filterReadyNetworks(ctx, s.Client(), current)
 	if err != nil {
 		return nil, err
 	}
+	networkSpec := network.CreateNetworkSpec(filteredVM, vmmacs)
+
+	kvvmi, err := s.KVVMI(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// Create kubevirt VirtualMachine resource from d8 VirtualMachine spec.
+	err = kvbuilder.ApplyVirtualMachineSpec(
+		kvvmBuilder,
+		current,
+		bdState.VDByName,
+		bdState.VIByName,
+		bdState.CVIByName,
+		bdState.VMBDAByBlockDeviceRef,
+		class,
+		ipAddress,
+		networkSpec,
+		kvvmi != nil && kvvmi.Status.Phase == virtv1.Running,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	pvTerms, err := s.PVNodeAffinityTerms(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to collect PV node affinities: %w", err)
+	}
+	kvvmBuilder.ApplyPVNodeAffinity(pvTerms)
+
 	newKVVM := kvvmBuilder.GetResource()
 
 	err = kvbuilder.SetLastAppliedSpec(newKVVM, current)
@@ -452,6 +566,19 @@ func MakeKVVMFromVMSpec(ctx context.Context, s state.VirtualMachineState) (*virt
 	}
 
 	return newKVVM, nil
+}
+
+// IsKVVMChanged returns whether kvvm spec or special annotations are changed.
+func IsKVVMChanged(prevKVVM, newKVVM *virtv1.VirtualMachine) bool {
+	if prevKVVM.Annotations[annotations.AnnVMLastAppliedSpec] != newKVVM.Annotations[annotations.AnnVMLastAppliedSpec] {
+		return true
+	}
+
+	if prevKVVM.Annotations[annotations.AnnVMClassLastAppliedSpec] != newKVVM.Annotations[annotations.AnnVMClassLastAppliedSpec] {
+		return true
+	}
+
+	return !reflect.DeepEqual(prevKVVM.Spec, newKVVM.Spec)
 }
 
 func (h *SyncKvvmHandler) loadLastAppliedSpec(vm *v1alpha2.VirtualMachine, kvvm *virtv1.VirtualMachine) *v1alpha2.VirtualMachineSpec {
@@ -526,7 +653,7 @@ func (h *SyncKvvmHandler) detectSpecChanges(
 
 	// Compare VM spec applied to the underlying KVVM
 	// with the current VM spec (maybe edited by the user).
-	specChanges := vmchange.CompareVMSpecs(lastSpec, currentSpec)
+	specChanges := vmchange.NewVMSpecComparator(h.featureGate).Compare(lastSpec, currentSpec)
 
 	log.Info(fmt.Sprintf("detected VM changes: empty %v, disruptive %v, actionType %v", specChanges.IsEmpty(), specChanges.IsDisruptive(), specChanges.ActionType()))
 	log.Info(fmt.Sprintf("detected VM changes JSON: %s", specChanges.ToJSON()))
@@ -562,36 +689,6 @@ func (h *SyncKvvmHandler) isVMStopped(
 	}
 
 	return isVMStopped(kvvm) && (!isKVVMICreated(kvvm) || podStopped)
-}
-
-// detectVMSpecChanges returns true and no error if specification has changes.
-func (h *SyncKvvmHandler) detectVMSpecChanges(ctx context.Context, s state.VirtualMachineState) (bool, error) {
-	currentKvvm, err := s.KVVM(ctx)
-	if err != nil {
-		return false, err
-	}
-
-	newKvvm, err := MakeKVVMFromVMSpec(ctx, s)
-	if err != nil {
-		return false, err
-	}
-
-	return currentKvvm.Annotations[annotations.AnnVMLastAppliedSpec] != newKvvm.Annotations[annotations.AnnVMLastAppliedSpec], nil
-}
-
-// detectVMClassSpecChanges returns true and no error if specification has changes.
-func (h *SyncKvvmHandler) detectVMClassSpecChanges(ctx context.Context, s state.VirtualMachineState) (bool, error) {
-	currentKvvm, err := s.KVVM(ctx)
-	if err != nil {
-		return false, err
-	}
-
-	newKvvm, err := MakeKVVMFromVMSpec(ctx, s)
-	if err != nil {
-		return false, err
-	}
-
-	return currentKvvm.Annotations[annotations.AnnVMClassLastAppliedSpec] != newKvvm.Annotations[annotations.AnnVMClassLastAppliedSpec], nil
 }
 
 // canApplyChanges returns true if changes can be applied right now.
@@ -654,6 +751,24 @@ func (h *SyncKvvmHandler) applyVMChangesToKVVM(ctx context.Context, s state.Virt
 		h.recorder.Event(current, corev1.EventTypeNormal, v1alpha2.ReasonVMChangesApplied, message)
 		log.Debug(message, "vm.name", current.GetName(), "changes", changes)
 
+		if hasNetworkChange(changes) {
+			desired, err := h.patchPodNetworkAnnotation(ctx, s)
+			if err != nil {
+				return fmt.Errorf("unable to patch pod network annotation: %w", err)
+			}
+
+			ready, err := h.isNetworkReadyOnPod(ctx, s, desired)
+			if err != nil {
+				return fmt.Errorf("unable to check pod network status: %w", err)
+			}
+			if !ready {
+				msg := "Waiting for SDN to configure network interfaces on the pod"
+				log.Info(msg)
+				h.recorder.Event(current, corev1.EventTypeNormal, v1alpha2.ReasonVMChangesApplied, msg)
+				return errWaitForNetworkReady
+			}
+		}
+
 		if err := h.updateKVVM(ctx, s); err != nil {
 			return fmt.Errorf("unable to update KVVM using new VM spec: %w", err)
 		}
@@ -713,11 +828,179 @@ func (h *SyncKvvmHandler) isVMUnschedulable(
 	return false
 }
 
+func (h *SyncKvvmHandler) isVMNonMigratable(
+	vm *v1alpha2.VirtualMachine,
+) bool {
+	vmMigratable, has := conditions.GetCondition(vmcondition.TypeMigratable, vm.Status.Conditions)
+	return has && vmMigratable.Status == metav1.ConditionFalse
+}
+
+func (h *SyncKvvmHandler) networksOutOfSync(ctx context.Context, s state.VirtualMachineState, kvvm *virtv1.VirtualMachine) (bool, error) {
+	if kvvm == nil {
+		return false, nil
+	}
+	filteredVM, err := filterReadyNetworks(ctx, s.Client(), s.VirtualMachine().Current())
+	if err != nil {
+		return false, err
+	}
+	vmmacs, err := s.VirtualMachineMACAddresses(ctx)
+	if err != nil {
+		return false, err
+	}
+	desired := network.CreateNetworkSpec(filteredVM, vmmacs)
+	actual := make(map[string]struct{})
+	for _, iface := range kvvm.Spec.Template.Spec.Domain.Devices.Interfaces {
+		if iface.State == virtv1.InterfaceStateAbsent {
+			continue
+		}
+		actual[iface.Name] = struct{}{}
+	}
+	if len(desired) != len(actual) {
+		return true, nil
+	}
+	for _, spec := range desired {
+		if _, ok := actual[spec.InterfaceName]; !ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (h *SyncKvvmHandler) applyNetworkReadinessSync(ctx context.Context, s state.VirtualMachineState) error {
+	desired, err := h.patchPodNetworkAnnotation(ctx, s)
+	if err != nil {
+		return fmt.Errorf("patch pod network annotation: %w", err)
+	}
+	ready, err := h.isNetworkReadyOnPod(ctx, s, desired)
+	if err != nil {
+		return fmt.Errorf("check pod network status: %w", err)
+	}
+	if !ready {
+		logger.FromContext(ctx).Info("Waiting for SDN to configure network interfaces on the pod before updating KVVM")
+		return errWaitForNetworkReady
+	}
+	return h.updateKVVM(ctx, s)
+}
+
+func filterReadyNetworks(ctx context.Context, c client.Client, vm *v1alpha2.VirtualMachine) (*v1alpha2.VirtualMachine, error) {
+	if c == nil || vm == nil || len(vm.Spec.Networks) == 0 {
+		return vm, nil
+	}
+	kept := make([]v1alpha2.NetworksSpec, 0, len(vm.Spec.Networks))
+	for _, ns := range vm.Spec.Networks {
+		ready, err := network.IsNetworkSpecReady(ctx, c, vm.Namespace, ns)
+		if err != nil {
+			return nil, fmt.Errorf("check readiness for network %s: %w", network.SpecKey(ns), err)
+		}
+		if ready {
+			kept = append(kept, ns)
+		}
+	}
+	if len(kept) == len(vm.Spec.Networks) {
+		return vm, nil
+	}
+	out := vm.DeepCopy()
+	out.Spec.Networks = kept
+	return out, nil
+}
+
+func hasNetworkChange(changes vmchange.SpecChanges) bool {
+	for _, c := range changes.GetAll() {
+		if c.Path == "networks" {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *SyncKvvmHandler) isNetworkReadyOnPod(ctx context.Context, s state.VirtualMachineState, desired []string) (bool, error) {
+	pods, err := s.Pods(ctx)
+	if err != nil {
+		return false, err
+	}
+	if pods == nil || len(pods.Items) == 0 {
+		return false, nil
+	}
+	errMsg, err := extractNetworkStatusFromPods(pods, desired)
+	if err != nil {
+		return false, err
+	}
+	return errMsg == "", nil
+}
+
+// patchPodNetworkAnnotation writes the desired networks-spec annotation onto
+// the virt-launcher pod and returns the names of additional networks it wrote.
+// The names let the caller assert SDN has already reflected each one in networks status
+func (h *SyncKvvmHandler) patchPodNetworkAnnotation(ctx context.Context, s state.VirtualMachineState) ([]string, error) {
+	log := logger.FromContext(ctx)
+
+	pod, err := s.Pod(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if pod == nil {
+		return nil, nil
+	}
+
+	current := s.VirtualMachine().Current()
+	vmmacs, err := s.VirtualMachineMACAddresses(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	filteredVM, err := filterReadyNetworks(ctx, s.Client(), current)
+	if err != nil {
+		return nil, err
+	}
+
+	var desired []string
+	for _, n := range filteredVM.Spec.Networks {
+		if n.Type == v1alpha2.NetworksTypeMain {
+			continue
+		}
+		desired = append(desired, n.Name)
+	}
+
+	networkConfigStr, err := network.CreateNetworkSpec(filteredVM, vmmacs).ToString()
+	if err != nil {
+		return nil, fmt.Errorf("failed to serialize network spec: %w", err)
+	}
+
+	if pod.Annotations[annotations.AnnNetworksSpec] == networkConfigStr {
+		return desired, nil
+	}
+
+	patch := client.MergeFrom(pod.DeepCopy())
+	if pod.Annotations == nil {
+		pod.Annotations = make(map[string]string)
+	}
+	pod.Annotations[annotations.AnnNetworksSpec] = networkConfigStr
+	if err := h.client.Patch(ctx, pod, patch); err != nil {
+		return nil, fmt.Errorf("failed to patch pod %s network annotation: %w", pod.Name, err)
+	}
+	log.Info("Patched pod network annotation", "pod", pod.Name, "networks", networkConfigStr)
+
+	return desired, nil
+}
+
 // isPlacementPolicyChanged returns true if any of the Affinity, NodePlacement, or Toleration rules have changed.
+func hasNonHotpluggableVolumes(kvvmi *virtv1.VirtualMachineInstance) bool {
+	if kvvmi == nil {
+		return false
+	}
+	for _, v := range kvvmi.Spec.Volumes {
+		if v.PersistentVolumeClaim != nil && !v.PersistentVolumeClaim.Hotpluggable ||
+			v.ContainerDisk != nil && !v.ContainerDisk.Hotpluggable {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *SyncKvvmHandler) isPlacementPolicyChanged(allChanges vmchange.SpecChanges) bool {
 	for _, c := range allChanges.GetAll() {
 		switch c.Path {
-		case "affinity", "nodeSelector", "tolerations":
+		case "affinity", "nodeSelector", "tolerations", "virtualMachineClassName", "VirtualMachineClass:spec.nodeSelector", "VirtualMachineClass:spec.tolerations":
 			if !equality.Semantic.DeepEqual(c.CurrentValue, c.DesiredValue) {
 				return true
 			}

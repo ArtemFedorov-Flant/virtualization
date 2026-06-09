@@ -17,14 +17,15 @@ name: Deploy Prod
 env:
   MODULES_REGISTRY: ${{ vars.PROD_REGISTRY }}
   MODULE_SOURCE_NAME: ${{ vars.PROD_MODULE_SOURCE_NAME }}
+  WERF_EXPERIMENTAL_IMPORT_BY_SOURCE_IMAGE_TAG: "true"
   CI_COMMIT_REF_NAME: ${{ github.ref_name }}
   MODULES_MODULE_NAME: ${{ vars.MODULE_NAME }}
   RELEASE_CHANNEL: ${{ github.event.inputs.channel }}
   MODULES_REGISTRY_LOGIN: ${{ vars.PROD_MODULES_REGISTRY_LOGIN }}
   MODULES_REGISTRY_PASSWORD: ${{ secrets.PROD_MODULES_REGISTRY_PASSWORD }}
   MODULES_MODULE_TAG: ${{ github.event.inputs.tag }}
-  SOURCE_REPO: ${{ secrets.SOURCE_REPO }}
-  SOURCE_REPO_GIT: ${{secrets.SOURCE_REPO_GIT}}
+  SOURCE_REPO: "${{secrets.SOURCE_REPO}}"
+  DECKHOUSE_PRIVATE_REPO: "${{secrets.DECKHOUSE_PRIVATE_REPO}}"
 
 on:
   workflow_dispatch:
@@ -56,6 +57,11 @@ on:
         type: boolean
         default: true
         description: "Set to true if build is required"
+
+      release_to_github:
+        type: boolean
+        default: true
+        description: "Create GitHub release from changelog PR"
 
       check_only:
         type: boolean
@@ -117,7 +123,7 @@ jobs:
     needs: print-vars
     if: ${{ !inputs.check_only && (inputs.ce || inputs.ee) }}
     env:
-      GO_VERSION: "1.24.13"
+      GO_VERSION: "1.25.10"
       input_channel: ${{ github.event.inputs.channel }}
       input_version: ${{ github.event.inputs.tag }}
     steps:
@@ -129,7 +135,7 @@ jobs:
 
       - name: Install Task
         if: ${{ !inputs.skip_requirements_check }}
-        uses: arduino/setup-task@v2
+        uses: go-task/setup-task@v2
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -204,7 +210,7 @@ jobs:
           module_source: ${{ steps.set_vars.outputs.MODULES_MODULE_SOURCE }}
           module_name: ${{ vars.MODULE_NAME }}
           module_tag: ${{ github.event.inputs.tag }}
-          source_repo: ${{secrets.SOURCE_REPO_GIT}}
+          source_repo: ${{secrets.DECKHOUSE_PRIVATE_3P_REPO }}
           source_repo_ssh_key: ${{ secrets.SOURCE_REPO_SSH_KEY }}
           secondary_repo: "${{ vars.DEV_MODULE_SOURCE }}/${{ vars.MODULE_NAME }}"
 
@@ -270,7 +276,7 @@ jobs:
           module_source: ${{ steps.set_vars.outputs.MODULES_MODULE_SOURCE }}
           module_name: ${{ vars.MODULE_NAME }}
           module_tag: ${{ github.event.inputs.tag }}
-          source_repo: ${{secrets.SOURCE_REPO_GIT}}
+          source_repo: ${{secrets.DECKHOUSE_PRIVATE_3P_REPO }}
           source_repo_ssh_key: ${{ secrets.SOURCE_REPO_SSH_KEY }}
           secondary_repo: "${{ vars.DEV_MODULE_SOURCE }}/${{ vars.MODULE_NAME }}"
 
@@ -329,7 +335,7 @@ jobs:
           module_source: ${{ steps.set_vars.outputs.MODULES_MODULE_SOURCE }}
           module_name: ${{ vars.MODULE_NAME }}
           module_tag: ${{ github.event.inputs.tag }}
-          source_repo: ${{secrets.SOURCE_REPO_GIT}}
+          source_repo: ${{secrets.DECKHOUSE_PRIVATE_3P_REPO }}
           source_repo_ssh_key: ${{ secrets.SOURCE_REPO_SSH_KEY }}
           secondary_repo: "${{ vars.DEV_MODULE_SOURCE }}/${{ vars.MODULE_NAME }}"
 
@@ -392,7 +398,7 @@ jobs:
           module_source: ${{ steps.set_vars.outputs.MODULES_MODULE_SOURCE }}
           module_name: ${{ vars.MODULE_NAME }}
           module_tag: ${{ github.event.inputs.tag }}
-          source_repo: ${{secrets.SOURCE_REPO_GIT}}
+          source_repo: ${{secrets.DECKHOUSE_PRIVATE_3P_REPO }}
           source_repo_ssh_key: ${{ secrets.SOURCE_REPO_SSH_KEY }}
           secondary_repo: "${{ vars.DEV_MODULE_SOURCE }}/${{ vars.MODULE_NAME }}"
 
@@ -411,7 +417,7 @@ jobs:
     name: Check version on release channel
     runs-on: ubuntu-latest
     env:
-      GO_VERSION: "1.24.13"
+      GO_VERSION: "1.25.10"
       input_channel: ${{ github.event.inputs.channel }}
       input_version: ${{ github.event.inputs.tag }}
     needs:
@@ -425,7 +431,7 @@ jobs:
         check: ["registry", "releases", "documentation"]
     steps:
       - name: Install Task
-        uses: arduino/setup-task@v2
+        uses: go-task/setup-task@v2
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -457,17 +463,17 @@ jobs:
         env:
           input_check_only: ${{ inputs.check_only }}
         run: |
-          # When check_only is true, we don't want to wait 120 seconds
+          # When check_only is true, we don't want to wait before checking
           # because we just want to check the version we're interested in on the website
           if [ $input_check_only = false ]; then
-            echo "Waiting for site to update (versions are usually updated within 2 minutes)..."
-            sleep 120
+            echo "Waiting for site to update (versions are usually updated within 5 minutes)..."
+            sleep 300
           fi
 
-          echo "Test that version deployed on site, retrying 5 times with delay of 60 seconds"
+          echo "Test that version deployed on site, retrying 10 times with delay of 60 seconds"
           CHANNEL=$input_channel \
           VERSION=$input_version \
-          COUNT=5 \
+          COUNT=10 \
           task -d tools/moduleversions check:releases
       - name: Check version on site ${{ matrix.check }}
         if: ${{ matrix.check == 'documentation' && always() }}
@@ -487,6 +493,90 @@ jobs:
           COUNT=5 \
           task -d tools/moduleversions check:docs
 
+  create-github-release:
+    name: Create GitHub release
+    runs-on: ubuntu-latest
+    needs:
+      - job-CE
+      - job-EE
+      - job-SE-Plus
+      - job-FE
+      - check-version-on-release-channel
+    if: ${{ !inputs.check_only && inputs.release_to_github && needs.check-version-on-release-channel.result == 'success' && (inputs.ce || inputs.ee) }}
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      release_status: ${{ steps.release.outputs.release_status }}
+      release_url: ${{ steps.release.outputs.release_url }}
+      release_pr_number: ${{ steps.release.outputs.release_pr_number }}
+      release_pr_url: ${{ steps.release.outputs.release_pr_url }}
+      release_reason: ${{ steps.release.outputs.release_reason }}
+    steps:
+      - name: Create GitHub release from changelog PR
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          echo "Checking GitHub release for tag: $TAG"
+          echo "Repository: $REPOSITORY"
+
+          gh release view "$TAG" --repo "$REPOSITORY" >/tmp/release-view.txt 2>/dev/null && release_exists=true || release_exists=false
+          if [[ "$release_exists" == "true" ]]; then
+            echo "GitHub release already exists for ${TAG}, skipping"
+            release_url=$(gh release view "$TAG" --repo "$REPOSITORY" --json url --jq '.url')
+            echo "Existing release URL: ${release_url}"
+            echo "release_status=skipped" >> "$GITHUB_OUTPUT"
+            echo "release_url=${release_url}" >> "$GITHUB_OUTPUT"
+            echo "release_reason=GitHub release already exists for ${TAG}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Searching merged changelog PRs for milestone ${TAG}"
+          changelog_prs=$(gh pr list \
+            --repo "$REPOSITORY" \
+            --state merged \
+            --search "label:changelog milestone:${TAG}" \
+            --json number,title,url,body,milestone)
+
+          echo "$changelog_prs" | jq '.'
+
+          changelog_pr_count=$(echo "$changelog_prs" | jq 'length')
+          echo "Found ${changelog_pr_count} merged changelog PR(s)"
+          if [[ "$changelog_pr_count" -ne 1 ]]; then
+            echo "Expected exactly one merged changelog PR for milestone ${TAG}, found ${changelog_pr_count}" >&2
+            exit 1
+          fi
+
+          pr_number=$(echo "$changelog_prs" | jq -r '.[0].number')
+          pr_url=$(echo "$changelog_prs" | jq -r '.[0].url')
+          pr_body=$(echo "$changelog_prs" | jq -r '.[0].body')
+
+          if [[ -z "${pr_body//[[:space:]]/}" ]]; then
+            echo "Changelog PR #${pr_number} body is empty" >&2
+            exit 1
+          fi
+
+          notes_file=$(mktemp)
+          printf '%s\n' "$pr_body" > "$notes_file"
+
+          gh release create "$TAG" \
+            --repo "$REPOSITORY" \
+            --title "$TAG" \
+            --notes-file "$notes_file"
+
+          release_url=$(gh release view "$TAG" --repo "$REPOSITORY" --json url --jq '.url')
+
+          echo "release_status=created" >> "$GITHUB_OUTPUT"
+          echo "release_url=${release_url}" >> "$GITHUB_OUTPUT"
+          echo "release_pr_number=${pr_number}" >> "$GITHUB_OUTPUT"
+          echo "release_pr_url=${pr_url}" >> "$GITHUB_OUTPUT"
+          echo "release_reason=GitHub release created from changelog PR #${pr_number}" >> "$GITHUB_OUTPUT"
+
   send-release-results-to-loop:
     name: Send release results to Loop
     runs-on: ubuntu-latest
@@ -496,6 +586,7 @@ jobs:
       - job-SE-Plus
       - job-FE
       - check-version-on-release-channel
+      - create-github-release
     if: ${{ always() && inputs.send_results_to_loop }}
     steps:
       - name: Send results to Loop
@@ -503,65 +594,89 @@ jobs:
           LOOP_WEBHOOK_URL: ${{ secrets.LOOP_WEBHOOK_URL }}
           TAG: ${{ github.event.inputs.tag }}
           CHANNEL: ${{ github.event.inputs.channel }}
+          RELEASE_TO_GITHUB: ${{ inputs.release_to_github }}
+          CHECK_ONLY: ${{ inputs.check_only }}
           CE_ENABLED: ${{ inputs.ce }}
           EE_ENABLED: ${{ inputs.ee }}
           CE_RESULT: ${{ needs.job-CE.result }}
           EE_RESULT: ${{ needs.job-EE.result }}
           SE_PLUS_RESULT: ${{ needs.job-SE-Plus.result }}
           FE_RESULT: ${{ needs.job-FE.result }}
-          # will be `success` only if all jobs in the matrix have succeeded
           CHECK_RESULT: ${{ needs.check-version-on-release-channel.result }}
+          GH_RELEASE_RESULT: ${{ needs.create-github-release.result }}
+          GH_RELEASE_STATUS: ${{ needs.create-github-release.outputs.release_status }}
+          GH_RELEASE_URL: ${{ needs.create-github-release.outputs.release_url }}
+          GH_RELEASE_PR_NUMBER: ${{ needs.create-github-release.outputs.release_pr_number }}
+          GH_RELEASE_PR_URL: ${{ needs.create-github-release.outputs.release_pr_url }}
+          GH_RELEASE_REASON: ${{ needs.create-github-release.outputs.release_reason }}
         run: |
           export TZ=Europe/Moscow
           DATE=$(date +"%Y-%m-%d %H:%M:%S UTC+03:00")
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
-          # Determine overall status
-          OVERALL_STATUS=":white_check_mark: **SUCCESS!**"
-          if [[ "$CE_RESULT" == "failure" ]] || [[ "$EE_RESULT" == "failure" ]] || \
-             [[ "$SE_PLUS_RESULT" == "failure" ]] || [[ "$FE_RESULT" == "failure" ]] || \
-             [[ "$CHECK_RESULT" == "failure" ]]; then
-            OVERALL_STATUS=":x: **FAILED!**"
-          elif [[ "$CE_RESULT" == "cancelled" ]] || [[ "$EE_RESULT" == "cancelled" ]] || \
-               [[ "$SE_PLUS_RESULT" == "cancelled" ]] || [[ "$FE_RESULT" == "cancelled" ]] || \
-               [[ "$CHECK_RESULT" == "cancelled" ]]; then
-            OVERALL_STATUS=":warning: **CANCELLED!**"
-          fi
-
-          # Build editions status
           get_status_emoji() {
             case "$1" in
-              success) echo ":white_check_mark:" ;;
-              failure) echo ":x:" ;;
+              success)   echo ":white_check_mark:" ;;
+              failure)   echo ":x:" ;;
               cancelled) echo ":warning:" ;;
-              skipped) echo ":fast_forward:" ;;
-              *) echo ":grey_question:" ;;
+              skipped)   echo ":fast_forward:" ;;
+              *)         echo ":grey_question:" ;;
             esac
           }
 
-          EDITIONS_STATUS=""
+          HEADER_ROW="| Edition |"
+          STATUS_ROW="| Status |"
+
           if [[ "$CE_ENABLED" == "true" ]]; then
-            EDITIONS_STATUS+="| CE | $(get_status_emoji $CE_RESULT) **${CE_RESULT^^}** |\n"
+            HEADER_ROW+=" CE |"
+            STATUS_ROW+=" $(get_status_emoji $CE_RESULT) |"
           fi
+
           if [[ "$EE_ENABLED" == "true" ]]; then
-            EDITIONS_STATUS+="| EE | $(get_status_emoji $EE_RESULT) **${EE_RESULT^^}** |\n"
-            EDITIONS_STATUS+="| SE Plus | $(get_status_emoji $SE_PLUS_RESULT) **${SE_PLUS_RESULT^^}** |\n"
-            EDITIONS_STATUS+="| FE | $(get_status_emoji $FE_RESULT) **${FE_RESULT^^}** |\n"
+            HEADER_ROW+=" EE |"
+            STATUS_ROW+=" $(get_status_emoji $EE_RESULT) |"
+
+            HEADER_ROW+=" SE+ |"
+            STATUS_ROW+=" $(get_status_emoji $SE_PLUS_RESULT) |"
+
+            HEADER_ROW+=" FE |"
+            STATUS_ROW+=" $(get_status_emoji $FE_RESULT) |"
           fi
+
+          HEADER_ROW+=" Check |"
+          STATUS_ROW+=" $(get_status_emoji $CHECK_RESULT) |"
+
+          if [[ "$RELEASE_TO_GITHUB" == "true" && "$CHECK_ONLY" != "true" ]]; then
+            HEADER_ROW+=" GitHub Release |"
+            if [[ "$GH_RELEASE_RESULT" == "failure" ]]; then
+              STATUS_ROW+=" :x: |"
+            elif [[ "$GH_RELEASE_STATUS" == "created" ]]; then
+              STATUS_ROW+=" :white_check_mark: |"
+            elif [[ "$GH_RELEASE_STATUS" == "dry-run" ]]; then
+              STATUS_ROW+=" :memo: |"
+            elif [[ "$GH_RELEASE_STATUS" == "skipped" ]]; then
+              STATUS_ROW+=" :fast_forward: |"
+            else
+              STATUS_ROW+=" :grey_question: |"
+            fi
+          fi
+
+          COL_COUNT=$(echo "$HEADER_ROW" | tr -cd '|' | wc -c)
+          COL_COUNT=$((COL_COUNT - 1))
+          SEPARATOR_ROW="|"
+          for ((i=0; i<COL_COUNT; i++)); do
+            SEPARATOR_ROW+="---|"
+          done
 
           RELEASE_SUMMARY="## :dvp: **DVP | Release ${TAG} to ${CHANNEL}**\n\n"
-          RELEASE_SUMMARY+="**Status:** ${OVERALL_STATUS}\n"
-          RELEASE_SUMMARY+="**Date:** ${DATE}\n\n"
-
-          if [[ -n "$EDITIONS_STATUS" ]]; then
-            RELEASE_SUMMARY+="| Edition | Status |\n"
-            RELEASE_SUMMARY+="|---|---|\n"
-            RELEASE_SUMMARY+="${EDITIONS_STATUS}"
-            RELEASE_SUMMARY+="\n"
-          fi
-
-          RELEASE_SUMMARY+="**Version Check:** $(get_status_emoji $CHECK_RESULT) **${CHECK_RESULT^^}**\n"
+          RELEASE_SUMMARY+="Date: ${DATE}\n"
           RELEASE_SUMMARY+="[:link: GitHub Actions Output](${RUN_URL})\n\n"
+          RELEASE_SUMMARY+="${HEADER_ROW}\n"
+          RELEASE_SUMMARY+="${SEPARATOR_ROW}\n"
+          RELEASE_SUMMARY+="${STATUS_ROW}\n"
 
           echo -e "$RELEASE_SUMMARY"
-          curl --request POST --header 'Content-Type: application/json' --data "{\"text\": \"${RELEASE_SUMMARY}\"}" $LOOP_WEBHOOK_URL
+          curl --request POST \
+                --header 'Content-Type: application/json' \
+                --data "{\"text\": \"${RELEASE_SUMMARY}\"}" \
+                $LOOP_WEBHOOK_URL

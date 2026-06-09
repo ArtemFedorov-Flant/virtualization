@@ -39,21 +39,20 @@ func AutoConvergeForPolicy(policy v1alpha2.LiveMigrationPolicy) (autoConverge *b
 // Also, autoConverge value may be overridden from VMOP.
 func CalculateEffectivePolicy(vm v1alpha2.VirtualMachine, vmop *v1alpha2.VirtualMachineOperation) (effectivePolicy v1alpha2.LiveMigrationPolicy, autoConverge bool, err error) {
 	effectivePolicy = config.DefaultLiveMigrationPolicy
+	overridePolicy, hasSystemOverride := config.GetSystemMigrationPolicyOverride()
 
-	if vm.Spec.LiveMigrationPolicy != "" {
+	if hasSystemOverride {
+		effectivePolicy = overridePolicy
+	} else if vm.Spec.LiveMigrationPolicy != "" {
 		effectivePolicy = vm.Spec.LiveMigrationPolicy
 	}
 
 	autoConvergePtr := AutoConvergeForPolicy(effectivePolicy)
 
-	// Override autoConverge value.
-	if vmop != nil {
+	// VMOP force may override autoConverge only when system override is not set.
+	if vmop != nil && !hasSystemOverride {
 		switch effectivePolicy {
-		case v1alpha2.PreferSafeMigrationPolicy:
-			if vmop.Spec.Force != nil {
-				autoConvergePtr = vmop.Spec.Force
-			}
-		case v1alpha2.PreferForcedMigrationPolicy:
+		case v1alpha2.PreferSafeMigrationPolicy, v1alpha2.PreferForcedMigrationPolicy:
 			if vmop.Spec.Force != nil {
 				autoConvergePtr = vmop.Spec.Force
 			}
@@ -62,8 +61,8 @@ func CalculateEffectivePolicy(vm v1alpha2.VirtualMachine, vmop *v1alpha2.Virtual
 				return effectivePolicy, *autoConvergePtr, fmt.Errorf("force=true is not applicable for VM liveMigrationPolicy %s", effectivePolicy)
 			}
 		case v1alpha2.AlwaysForcedMigrationPolicy:
-			if vmop.Spec.Force == nil || !*vmop.Spec.Force {
-				return effectivePolicy, *autoConvergePtr, fmt.Errorf("force=true is required for VM liveMigrationPolicy %s", effectivePolicy)
+			if vmop.Spec.Force != nil && !*vmop.Spec.Force {
+				return effectivePolicy, *autoConvergePtr, fmt.Errorf("force=false is not applicable for VM liveMigrationPolicy %s", effectivePolicy)
 			}
 		}
 	}

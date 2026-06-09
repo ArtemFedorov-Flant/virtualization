@@ -24,6 +24,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	virtv1 "kubevirt.io/api/core/v1"
 
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
@@ -31,9 +32,21 @@ import (
 	"github.com/deckhouse/virtualization/test/e2e/internal/d8"
 	"github.com/deckhouse/virtualization/test/e2e/internal/framework"
 	kc "github.com/deckhouse/virtualization/test/e2e/internal/kubectl"
+	"github.com/deckhouse/virtualization/test/e2e/internal/label"
+	"github.com/deckhouse/virtualization/test/e2e/internal/object"
+	"github.com/deckhouse/virtualization/test/e2e/internal/precheck"
+	"github.com/deckhouse/virtualization/test/e2e/internal/util"
 )
 
-var _ = Describe("ImageHotplug", Ordered, func() {
+const (
+	DiskIDPrefix      = "scsi-0QEMU_QEMU_HARDDISK"
+	CdRomIDPrefix     = "scsi-0QEMU_QEMU_CD-ROM_drive-ua"
+	unacceptableCount = -1000
+)
+
+var APIVersion = v1alpha2.SchemeGroupVersion.String()
+
+var _ = Describe("ImageHotplug", Ordered, label.Legacy(), Label(precheck.NoPrecheck), func() {
 	const (
 		viCount  = 2
 		cviCount = 2
@@ -59,19 +72,20 @@ var _ = Describe("ImageHotplug", Ordered, func() {
 		ns, err = kustomize.GetNamespace(kustomization)
 		Expect(err).NotTo(HaveOccurred(), "%w", err)
 
-		res := kubectl.Delete(kc.DeleteOptions{
-			IgnoreNotFound: true,
-			Labels:         testCaseLabel,
-			Resource:       kc.ResourceCVI,
-		})
-		Expect(res.Error()).NotTo(HaveOccurred())
-
 		CreateNamespace(ns)
 	})
 
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
 			SaveTestCaseDump(testCaseLabel, CurrentSpecReport().LeafNodeText, ns)
+		}
+	})
+
+	AfterAll(func() {
+		if conf.IsCleanupNeeded() {
+			DeleteTestCaseResources(ns, ResourcesToDelete{
+				KustomizationDir: conf.TestData.ImageHotplug,
+			})
 		}
 	})
 
@@ -87,13 +101,6 @@ var _ = Describe("ImageHotplug", Ordered, func() {
 		It("checks the resources phase", func() {
 			By(fmt.Sprintf("`VirtualImages` should be in the %q phase", v1alpha2.ImageReady), func() {
 				WaitPhaseByLabel(kc.ResourceVI, PhaseReady, kc.WaitOptions{
-					Labels:    testCaseLabel,
-					Namespace: ns,
-					Timeout:   MaxWaitTimeout,
-				})
-			})
-			By(fmt.Sprintf("`ClusterVirtualImages` should be in the %q phase", v1alpha2.ImageReady), func() {
-				WaitPhaseByLabel(kc.ResourceCVI, PhaseReady, kc.WaitOptions{
 					Labels:    testCaseLabel,
 					Namespace: ns,
 					Timeout:   MaxWaitTimeout,
@@ -146,14 +153,13 @@ var _ = Describe("ImageHotplug", Ordered, func() {
 				}
 			})
 			By("`ClusterVirtualImages`", func() {
-				cviObjs := &v1alpha2.ClusterVirtualImageList{}
-				err := GetObjects(v1alpha2.ClusterVirtualImageResource, cviObjs, kc.GetOptions{
-					Labels:    testCaseLabel,
-					Namespace: ns,
-				})
-				Expect(err).NotTo(HaveOccurred(), "failed to get `ClusterVirtualImages`: %s", err)
+				// Get precreated CVIs by name (they are created in bootstrap)
+				cviNames := []string{object.PrecreatedCVIAlpineBIOSPerf, object.PrecreatedCVIUbuntuISO}
+				for _, cviName := range cviNames {
+					cviObj := &v1alpha2.ClusterVirtualImage{}
+					err := GetObject(kc.ResourceCVI, cviName, cviObj, kc.GetOptions{})
+					Expect(err).NotTo(HaveOccurred(), "failed to get CVI %q: %s", cviName, err)
 
-				for _, cviObj := range cviObjs.Items {
 					imageBlockDevices = append(imageBlockDevices, Image{
 						Kind: cviObj.Kind,
 						Name: cviObj.Name,
@@ -279,25 +285,6 @@ var _ = Describe("ImageHotplug", Ordered, func() {
 			}).WithTimeout(Timeout).WithPolling(Interval).Should(Equal(diskCountBefore), "comparing error: 'after' must be equal 'before'")
 		})
 	})
-
-	Context("When test is completed", func() {
-		It("deletes test case resources", func() {
-			resourcesToDelete := ResourcesToDelete{
-				AdditionalResources: []AdditionalResource{
-					{
-						kc.ResourceVMBDA,
-						testCaseLabel,
-					},
-				},
-			}
-
-			if config.IsCleanUpNeeded() {
-				resourcesToDelete.KustomizationDir = conf.TestData.ImageHotplug
-			}
-
-			DeleteTestCaseResources(ns, resourcesToDelete)
-		})
-	})
 })
 
 type Image struct {
@@ -359,4 +346,96 @@ func IsBlockDeviceReadOnly(vmNamespace, vmName, blockDeviceID string) (bool, err
 	}
 	roOpt := options[0]
 	return roOpt == "ro", nil
+}
+
+// lsblk JSON output
+type Disks struct {
+	BlockDevices []BlockDevice `json:"blockdevices"`
+}
+
+type BlockDevices struct {
+	BlockDevices []BlockDevice `json:"blockdevices"`
+}
+
+type BlockDevice struct {
+	Name string `json:"name"`
+	Size string `json:"size"`
+	Type string `json:"type"`
+}
+
+func AttachBlockDevice(vmNamespace, vmName, blockDeviceName string, blockDeviceType v1alpha2.VMBDAObjectRefKind, labels map[string]string, testDataPath string) {
+	vmbdaFilePath := fmt.Sprintf("%s/vmbda/%s.yaml", testDataPath, blockDeviceName)
+	err := CreateVMBDAManifest(vmbdaFilePath, vmName, blockDeviceName, blockDeviceType, labels)
+	Expect(err).NotTo(HaveOccurred(), "%v", err)
+
+	res := kubectl.Apply(kc.ApplyOptions{
+		Filename:       []string{vmbdaFilePath},
+		FilenameOption: kc.Filename,
+		Namespace:      vmNamespace,
+	})
+	Expect(res.Error()).NotTo(HaveOccurred(), res.StdErr())
+}
+
+func CreateVMBDAManifest(filePath, vmName, blockDeviceName string, blockDeviceType v1alpha2.VMBDAObjectRefKind, labels map[string]string) error {
+	vmbda := &v1alpha2.VirtualMachineBlockDeviceAttachment{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: APIVersion,
+			Kind:       v1alpha2.VirtualMachineBlockDeviceAttachmentKind,
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   blockDeviceName,
+			Labels: labels,
+		},
+		Spec: v1alpha2.VirtualMachineBlockDeviceAttachmentSpec{
+			VirtualMachineName: vmName,
+			BlockDeviceRef: v1alpha2.VMBDAObjectRef{
+				Kind: blockDeviceType,
+				Name: blockDeviceName,
+			},
+		},
+	}
+
+	err := util.WriteYamlObject(filePath, vmbda)
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func GetDisksMetadata(vmNamespace, vmName string, disks *Disks) error {
+	GinkgoHelper()
+	cmd := "lsblk --nodeps --json"
+	res := framework.GetClients().D8Virtualization().SSHCommand(vmName, cmd, d8.SSHOptions{
+		Namespace:    vmNamespace,
+		Username:     conf.TestData.SSHUser,
+		IdentityFile: conf.TestData.Sshkey,
+	})
+	if res.Error() != nil {
+		return fmt.Errorf("cmd: %s\nstderr: %s", res.GetCmd(), res.StdErr())
+	}
+	err := json.Unmarshal(res.StdOutBytes(), disks)
+	if err != nil {
+		return fmt.Errorf("failed when getting disk count\nvirtualMachine: %s/%s\nstderr: %s", vmNamespace, vmName, res.StdErr())
+	}
+	return nil
+}
+
+func WaitBlockDeviceRefsAttached(namespace string, vms ...string) {
+	GinkgoHelper()
+	Eventually(func() error {
+		for _, vmName := range vms {
+			vm := v1alpha2.VirtualMachine{}
+			err := GetObject(v1alpha2.VirtualMachineResource, vmName, &vm, kc.GetOptions{Namespace: namespace})
+			if err != nil {
+				return fmt.Errorf("virtualMachine: %s\nstderr: %w", vmName, err)
+			}
+			for _, bd := range vm.Status.BlockDeviceRefs {
+				if !bd.Attached {
+					return fmt.Errorf("virtualMachine: %s\nblockDeviceRefs: %#v", vmName, bd)
+				}
+			}
+		}
+		return nil
+	}).WithTimeout(Timeout).WithPolling(Interval).Should(Succeed())
 }

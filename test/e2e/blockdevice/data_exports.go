@@ -44,6 +44,7 @@ import (
 	"github.com/deckhouse/virtualization/test/e2e/internal/framework"
 	"github.com/deckhouse/virtualization/test/e2e/internal/label"
 	"github.com/deckhouse/virtualization/test/e2e/internal/object"
+	"github.com/deckhouse/virtualization/test/e2e/internal/precheck"
 	"github.com/deckhouse/virtualization/test/e2e/internal/util"
 )
 
@@ -53,13 +54,19 @@ const (
 	testFileValue        = "test-file-value"
 	exportedDiskFile     = "exported-disk.img"
 	exportedSnapshotFile = "exported-snapshot.img"
+	// diskImageExportFile is the filename inside a filesystem-backed (e.g. NFS) volume export.
+	diskImageExportFile = "disk.img"
 )
 
-var _ = Describe("DataExports", label.Slow(), func() {
-	f := framework.NewFramework("data-exports")
-
+var _ = Describe("DataExports", label.Slow(), Label(precheck.PrecheckSVDM, precheck.PrecheckSnapshot), func() {
+	var (
+		f   *framework.Framework
+		ctx context.Context
+	)
 	BeforeEach(func() {
-		moduleEnabled, err := checkStorageVolumeDataManagerEnabled()
+		ctx = context.Background()
+		f = framework.NewFramework("data-exports")
+		moduleEnabled, err := checkStorageVolumeDataManagerEnabled(ctx)
 		Expect(err).NotTo(HaveOccurred(), "Failed to get modules")
 		if !moduleEnabled {
 			Skip("Module 'storage-volume-data-manager' is disabled. Skipping all tests with using this module.")
@@ -80,13 +87,7 @@ var _ = Describe("DataExports", label.Slow(), func() {
 		)
 
 		By("Creating root and data disks", func() {
-			vdRoot = vdbuilder.New(
-				vdbuilder.WithName("vd-root"),
-				vdbuilder.WithNamespace(f.Namespace().Name),
-				vdbuilder.WithDataSourceHTTP(&v1alpha2.DataSourceHTTP{
-					URL: object.ImageURLUbuntu,
-				}),
-			)
+			vdRoot = object.NewVDFromCVI("vd-root", f.Namespace().Name, object.PrecreatedCVIUbuntu)
 
 			vdData = vdbuilder.New(
 				vdbuilder.WithName("vd-data"),
@@ -94,7 +95,7 @@ var _ = Describe("DataExports", label.Slow(), func() {
 				vdbuilder.WithPersistentVolumeClaim(nil, ptr.To(resource.MustParse("51Mi"))),
 			)
 
-			err := f.CreateWithDeferredDeletion(context.Background(), vdRoot, vdData)
+			err := f.CreateWithDeferredDeletion(ctx, vdRoot, vdData)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
@@ -102,7 +103,7 @@ var _ = Describe("DataExports", label.Slow(), func() {
 			vm = vmbuilder.New(
 				vmbuilder.WithName("vm"),
 				vmbuilder.WithNamespace(f.Namespace().Name),
-				vmbuilder.WithCPU(1, ptr.To("5%")),
+				vmbuilder.WithCPU(1, ptr.To("100%")),
 				vmbuilder.WithMemory(resource.MustParse("512Mi")),
 				vmbuilder.WithLiveMigrationPolicy(v1alpha2.AlwaysSafeMigrationPolicy),
 				vmbuilder.WithVirtualMachineClass(object.DefaultVMClass),
@@ -111,20 +112,20 @@ var _ = Describe("DataExports", label.Slow(), func() {
 					v1alpha2.BlockDeviceSpecRef{Kind: v1alpha2.DiskDevice, Name: vdData.Name},
 				),
 				vmbuilder.WithRunPolicy(v1alpha2.AlwaysOnUnlessStoppedManually),
-				vmbuilder.WithProvisioningUserData(object.DefaultCloudInit),
+				vmbuilder.WithProvisioningUserData(object.UbuntuCloudInit),
 			)
 
-			err := f.CreateWithDeferredDeletion(context.Background(), vm)
+			err := f.CreateWithDeferredDeletion(ctx, vm)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
 		By("Waiting for VM agent to be ready", func() {
-			util.UntilVMAgentReady(crclient.ObjectKeyFromObject(vm), framework.LongTimeout)
+			util.UntilVMAgentReady(ctx, crclient.ObjectKeyFromObject(vm), framework.LongTimeout)
 		})
 
 		By("Writing test data to the data disk", func() {
-			util.CreateBlockDeviceFilesystem(f, vm, v1alpha2.DiskDevice, vdData.Name, "ext4")
-			util.MountBlockDevice(f, vm, v1alpha2.DiskDevice, vdData.Name, mountPointData)
+			util.CreateBlockDeviceFilesystem(ctx, f, vm, v1alpha2.DiskDevice, vdData.Name, "ext4")
+			util.MountBlockDevice(ctx, f, vm, v1alpha2.DiskDevice, vdData.Name, mountPointData)
 			util.WriteFile(f, vm, fileDataPath, testFileValue)
 			util.UnmountBlockDevice(f, vm, mountPointData)
 		})
@@ -136,11 +137,11 @@ var _ = Describe("DataExports", label.Slow(), func() {
 				vmopbuilder.WithType(v1alpha2.VMOPTypeStop),
 				vmopbuilder.WithVirtualMachine(vm.Name),
 			)
-			err := f.CreateWithDeferredDeletion(context.Background(), vmopStop)
+			err := f.CreateWithDeferredDeletion(ctx, vmopStop)
 			Expect(err).NotTo(HaveOccurred())
 
-			util.UntilObjectPhase(string(v1alpha2.VMOPPhaseCompleted), framework.LongTimeout, vmopStop)
-			util.UntilObjectPhase(string(v1alpha2.MachineStopped), framework.ShortTimeout, vm)
+			util.UntilObjectPhase(ctx, string(v1alpha2.VMOPPhaseCompleted), framework.LongTimeout, vmopStop)
+			util.UntilObjectPhase(ctx, string(v1alpha2.MachineStopped), framework.ShortTimeout, vm)
 		})
 
 		By("Creating snapshot of the data disk", func() {
@@ -151,26 +152,26 @@ var _ = Describe("DataExports", label.Slow(), func() {
 				vdsnapshotbuilder.WithRequiredConsistency(true),
 			)
 
-			err := f.CreateWithDeferredDeletion(context.Background(), vdSnapshot)
+			err := f.CreateWithDeferredDeletion(ctx, vdSnapshot)
 			Expect(err).NotTo(HaveOccurred())
-			util.UntilObjectPhase(string(v1alpha2.VirtualDiskSnapshotPhaseReady), framework.ShortTimeout, vdSnapshot)
+			util.UntilObjectPhase(ctx, string(v1alpha2.VirtualDiskSnapshotPhaseReady), framework.ShortTimeout, vdSnapshot)
 		})
 
 		By("Exporting VirtualDisk to local file", func() {
-			exportData(f, "vd", vdData.Name, exportedDiskFile)
+			exportData(ctx, f, "vd", vdData.Name, exportedDiskFile)
 		})
 
 		By("Exporting VirtualDiskSnapshot to local file", func() {
-			exportData(f, "vds", vdSnapshot.Name, exportedSnapshotFile)
+			exportData(ctx, f, "vds", vdSnapshot.Name, exportedSnapshotFile)
 		})
 
 		By("Deleting the original data disk", func() {
-			err := f.Delete(context.Background(), vdData)
+			err := f.Delete(ctx, vdData)
 			Expect(err).NotTo(HaveOccurred())
 
 			Eventually(func(g Gomega) {
 				var vd v1alpha2.VirtualDisk
-				err := f.Clients.GenericClient().Get(context.Background(), types.NamespacedName{
+				err := f.Clients.GenericClient().Get(ctx, types.NamespacedName{
 					Namespace: vdData.Namespace,
 					Name:      vdData.Name,
 				}, &vd)
@@ -180,31 +181,31 @@ var _ = Describe("DataExports", label.Slow(), func() {
 		})
 
 		By("Creating disk from exported VirtualDisk", func() {
-			vdFromDiskExport = createUploadDisk(f, "vd-restored-from-disk")
+			vdFromDiskExport = createUploadDisk(ctx, f, "vd-restored-from-disk")
 		})
 
 		By("Uploading exported disk image", func() {
-			uploadFile(f, vdFromDiskExport, exportedDiskFile)
+			uploadFile(ctx, f, vdFromDiskExport, exportedDiskFile)
 		})
 
 		By("Waiting for disk from VirtualDisk export to be ready", func() {
-			util.UntilObjectPhase(util.GetExpectedDiskPhaseByVolumeBindingMode(), framework.LongTimeout, vdFromDiskExport)
+			util.UntilObjectPhase(ctx, util.GetExpectedDiskPhaseByVolumeBindingMode(), framework.LongTimeout, vdFromDiskExport)
 		})
 
 		By("Creating disk from exported VirtualDiskSnapshot", func() {
-			vdFromSnapshotExport = createUploadDisk(f, "vd-restored-from-snapshot")
+			vdFromSnapshotExport = createUploadDisk(ctx, f, "vd-restored-from-snapshot")
 		})
 
 		By("Uploading exported snapshot image", func() {
-			uploadFile(f, vdFromSnapshotExport, exportedSnapshotFile)
+			uploadFile(ctx, f, vdFromSnapshotExport, exportedSnapshotFile)
 		})
 
 		By("Waiting for disk from snapshot export to be ready", func() {
-			util.UntilObjectPhase(util.GetExpectedDiskPhaseByVolumeBindingMode(), framework.LongTimeout, vdFromSnapshotExport)
+			util.UntilObjectPhase(ctx, util.GetExpectedDiskPhaseByVolumeBindingMode(), framework.LongTimeout, vdFromSnapshotExport)
 		})
 
 		By("Attaching restored disks to VM", func() {
-			err := f.Clients.GenericClient().Get(context.Background(), crclient.ObjectKeyFromObject(vm), vm)
+			err := f.Clients.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vm), vm)
 			Expect(err).NotTo(HaveOccurred())
 
 			vm.Spec.BlockDeviceRefs = []v1alpha2.BlockDeviceSpecRef{
@@ -213,24 +214,24 @@ var _ = Describe("DataExports", label.Slow(), func() {
 				{Kind: v1alpha2.DiskDevice, Name: vdFromSnapshotExport.Name},
 			}
 
-			err = f.Clients.GenericClient().Update(context.Background(), vm)
+			err = f.Clients.GenericClient().Update(ctx, vm)
 			Expect(err).NotTo(HaveOccurred())
 		})
 
 		By("Starting the VM", func() {
-			util.StartVirtualMachine(f, vm)
-			util.UntilVMAgentReady(crclient.ObjectKeyFromObject(vm), framework.LongTimeout)
+			util.StartVirtualMachine(ctx, f, vm)
+			util.UntilVMAgentReady(ctx, crclient.ObjectKeyFromObject(vm), framework.LongTimeout)
 		})
 
 		By("Verifying data on disk restored from VirtualDisk export", func() {
-			util.MountBlockDevice(f, vm, v1alpha2.DiskDevice, vdFromDiskExport.Name, mountPointData)
+			util.MountBlockDevice(ctx, f, vm, v1alpha2.DiskDevice, vdFromDiskExport.Name, mountPointData)
 			restoredValue := util.ReadFile(f, vm, fileDataPath)
 			Expect(restoredValue).To(Equal(testFileValue), "Data should match original")
 			util.UnmountBlockDevice(f, vm, mountPointData)
 		})
 
 		By("Verifying data on disk restored from VirtualDiskSnapshot export", func() {
-			util.MountBlockDevice(f, vm, v1alpha2.DiskDevice, vdFromSnapshotExport.Name, mountPointData)
+			util.MountBlockDevice(ctx, f, vm, v1alpha2.DiskDevice, vdFromSnapshotExport.Name, mountPointData)
 			restoredValue := util.ReadFile(f, vm, fileDataPath)
 			Expect(restoredValue).To(Equal(testFileValue), "Data should match original")
 			util.UnmountBlockDevice(f, vm, mountPointData)
@@ -238,12 +239,20 @@ var _ = Describe("DataExports", label.Slow(), func() {
 	})
 })
 
-func needPublishOption(f *framework.Framework) bool {
+func IsNFS() bool {
+	sc := framework.GetConfig().StorageClass.TemplateStorageClass
+	if sc == nil {
+		return false
+	}
+	return sc.Provisioner == framework.NFS
+}
+
+func needPublishOption(ctx context.Context, f *framework.Framework) bool {
 	hostname, err := os.Hostname()
 	Expect(err).NotTo(HaveOccurred(), "Failed to get hostname")
 	var node corev1.Node
 	err = f.Clients.GenericClient().Get(
-		context.Background(),
+		ctx,
 		types.NamespacedName{Name: hostname},
 		&node,
 	)
@@ -254,14 +263,19 @@ func needPublishOption(f *framework.Framework) bool {
 	return false
 }
 
-func exportData(f *framework.Framework, resourceType, name, outputFile string) {
-	result := f.D8Virtualization().DataExportDownload(resourceType, name, d8.DataExportOptions{
+func exportData(ctx context.Context, f *framework.Framework, resourceType, name, outputFile string) {
+	opts := d8.DataExportOptions{
 		Namespace:  f.Namespace().Name,
 		OutputFile: outputFile,
-		Publish:    needPublishOption(f),
+		Publish:    needPublishOption(ctx, f),
 		Timeout:    framework.LongTimeout,
-	})
-	Expect(result.WasSuccess()).To(BeTrue(), "d8 data export download failed: %s", result.StdErr())
+		Cleanup:    true,
+	}
+	if IsNFS() {
+		opts.SourcePath = diskImageExportFile
+	}
+	err := f.D8Virtualization().DataExportDownload(resourceType, name, opts)
+	Expect(err).NotTo(HaveOccurred())
 
 	DeferCleanup(func() {
 		err := os.Remove(outputFile)
@@ -269,7 +283,7 @@ func exportData(f *framework.Framework, resourceType, name, outputFile string) {
 	})
 }
 
-func createUploadDisk(f *framework.Framework, name string) *v1alpha2.VirtualDisk {
+func createUploadDisk(ctx context.Context, f *framework.Framework, name string) *v1alpha2.VirtualDisk {
 	vd := vdbuilder.New(
 		vdbuilder.WithName(name),
 		vdbuilder.WithNamespace(f.Namespace().Name),
@@ -278,29 +292,15 @@ func createUploadDisk(f *framework.Framework, name string) *v1alpha2.VirtualDisk
 		}),
 	)
 
-	err := f.CreateWithDeferredDeletion(context.Background(), vd)
+	err := f.CreateWithDeferredDeletion(ctx, vd)
 	Expect(err).NotTo(HaveOccurred())
-	util.UntilObjectPhase(string(v1alpha2.DiskWaitForUserUpload), framework.LongTimeout, vd)
+	util.UntilObjectPhase(ctx, string(v1alpha2.DiskWaitForUserUpload), framework.LongTimeout, vd)
 
 	return vd
 }
 
-func retry(maxRetries int, fn func() error) error {
-	var lastErr error
-	for attempt := 1; attempt <= maxRetries; attempt++ {
-		if err := fn(); err != nil {
-			lastErr = err
-			GinkgoWriter.Printf("Attempt %d/%d failed: %v\n", attempt, maxRetries, err)
-			time.Sleep(time.Duration(attempt) * time.Second)
-			continue
-		}
-		return nil
-	}
-	return fmt.Errorf("failed after %d attempts: %w", maxRetries, lastErr)
-}
-
-func uploadFile(f *framework.Framework, vd *v1alpha2.VirtualDisk, filePath string) {
-	err := f.Clients.GenericClient().Get(context.Background(), crclient.ObjectKeyFromObject(vd), vd)
+func uploadFile(ctx context.Context, f *framework.Framework, vd *v1alpha2.VirtualDisk, filePath string) {
+	err := f.Clients.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vd), vd)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(vd.Status.ImageUploadURLs).NotTo(BeNil(), "ImageUploadURLs should be set")
 	Expect(vd.Status.ImageUploadURLs.External).NotTo(BeEmpty(), "External upload URL should be set")
@@ -314,14 +314,7 @@ func uploadFile(f *framework.Framework, vd *v1alpha2.VirtualDisk, filePath strin
 	}
 	uploadURL := vd.Status.ImageUploadURLs.External
 
-	// During the upload of a VirtualDisk of type 'Upload', there is a bug:
-	//  when the VirtualDisk is in the 'DiskWaitForUserUpload' phase,
-	//  nginx may not be ready yet and can return 413 or 503 errors.
-	//  Once this bug is fixed, the retry mechanism must be removed.
-	const maxRetries = 5
-	err = retry(maxRetries, func() error {
-		return doUploadAttempt(httpClient, uploadURL, filePath)
-	})
+	err = doUploadAttempt(httpClient, uploadURL, filePath)
 	Expect(err).NotTo(HaveOccurred(), "Upload failed")
 }
 
@@ -376,8 +369,8 @@ func handleUploadResponse(resp *http.Response) error {
 	return fmt.Errorf("upload failed with status %d: %s", resp.StatusCode, body)
 }
 
-func checkStorageVolumeDataManagerEnabled() (bool, error) {
-	sdnModule, err := framework.NewFramework("").GetModuleConfig("storage-volume-data-manager")
+func checkStorageVolumeDataManagerEnabled(ctx context.Context) (bool, error) {
+	sdnModule, err := framework.NewFramework("").GetModuleConfig(ctx, "storage-volume-data-manager")
 	if err != nil {
 		return false, err
 	}
