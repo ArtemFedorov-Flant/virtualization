@@ -39,10 +39,10 @@ func NewCommand() *cobra.Command {
 	c.options.LocalClientName = "scp"
 
 	cmd := &cobra.Command{
-		Use:     "scp [flags] SOURCE TARGET",
+		Use:     "scp [flags] SOURCE TARGET [-- SCP_OPTIONS...]",
 		Short:   "Secure file CoPy from/to a virtual machine.",
 		Example: usage(),
-		Args:    templates.ExactArgs("scp", 2),
+		Args:    templates.MinimumArgs("scp", 2),
 		RunE:    c.Run,
 	}
 
@@ -86,6 +86,8 @@ func (o *SCP) Run(cmd *cobra.Command, args []string) error {
 func PrepareCommand(cmd *cobra.Command, defaultNamespace string, opts *ssh.SSHOptions, args []string) (local templates.LocalSCPArgument, remote templates.RemoteSCPArgument, toRemote bool, err error) {
 	opts.IdentityFilePathProvided = cmd.Flags().Changed(ssh.IdentityFilePathFlag)
 	opts.KnownHostsFilePathProvided = cmd.Flags().Changed("known-hosts")
+	opts.AdditionalSSHOptions = append(opts.AdditionalSSHOptions, args[2:]...)
+
 	local, remote, toRemote, err = templates.ParseSCPArguments(args[0], args[1])
 	if err != nil {
 		return local, remote, toRemote, err
@@ -115,5 +117,8 @@ func usage() string {
   {{ProgramName}} scp myfile.bin user@myvm.mynamespace:myfile.bin
 
   # Copy a file from the remote location to a local folder
-  {{ProgramName}} scp user@myvm:myfile.bin ~/myfile.bin`
+  {{ProgramName}} scp user@myvm:myfile.bin ~/myfile.bin
+
+  # Specify additional options for local scp:
+  {{ProgramName}} scp myfile.bin user@myvm:myfile.bin -- -O`
 }

@@ -38,7 +38,6 @@ const (
 	IdentityFilePathFlag, identityFilePathFlagShort = "identity-file", "i"
 	knownHostsFilePathFlag                          = "known-hosts"
 	commandToExecute, commandToExecuteShort         = "command", "c"
-	additionalOpts, additionalOptsShort             = "ssh-opts", "t"
 	additionalLocalOpts                             = "local-ssh-opts"
 	wrapLocalSSHFlag                                = "local-ssh"
 )
@@ -130,10 +129,10 @@ func NewCommand() *cobra.Command {
 	}
 
 	cmd := &cobra.Command{
-		Use:     "ssh [-n|--namespace NAMESPACE] VIRTUAL-MACHINE-NAME",
+		Use:     "ssh [-n|--namespace NAMESPACE] VIRTUAL-MACHINE-NAME [-- SSH_OPTIONS...]",
 		Short:   "Open a SSH connection to a virtual machine.",
 		Example: usage(),
-		Args:    templates.ExactArgs("ssh", 1),
+		Args:    templates.MinimumArgs("ssh", 1),
 		RunE:    c.Run,
 	}
 
@@ -182,6 +181,8 @@ func (o *SSH) Run(cmd *cobra.Command, args []string) error {
 func PrepareCommand(cmd *cobra.Command, defaultNamespace string, opts *SSHOptions, args []string) (namespace, name string, err error) {
 	opts.IdentityFilePathProvided = cmd.Flags().Changed(IdentityFilePathFlag)
 	opts.KnownHostsFilePathProvided = cmd.Flags().Changed(knownHostsFilePathFlag)
+	opts.AdditionalSSHOptions = append(opts.AdditionalSSHOptions, args[1:]...)
+
 	var targetUsername string
 	namespace, name, targetUsername, err = templates.ParseSSHTarget(args[0])
 	if err != nil {
@@ -212,12 +213,14 @@ func usage() string {
   {{ProgramName}} ssh -n vms user@myvm -%s 'ls -la /'
 
   # Specify additional options for local ssh:
-  {{ProgramName}} ssh user@myvm --%s='-o StrictHostKeyChecking=no' --%s='-o UserKnownHostsFile=/dev/null'
+  {{ProgramName}} ssh user@myvm -- -o StrictHostKeyChecking=no -R 8080:127.0.0.1:8080
+
+  # Run command with additional options for local ssh:
+  {{ProgramName}} ssh user@myvm --%s xclock -- -o StrictHostKeyChecking=no -X -n
 `,
 		usernameFlag,
 		identityFilePathFlagShort,
 		commandToExecuteShort,
-		additionalOpts,
-		additionalOpts,
+		commandToExecute,
 	)
 }

@@ -32,10 +32,8 @@ import (
 )
 
 func addLocalSSHClientFlags(flagset *pflag.FlagSet, opts *SSHOptions) {
-	flagset.StringArrayVarP(&opts.AdditionalSSHOptions, additionalOpts, additionalOptsShort, opts.AdditionalSSHOptions,
-		"Additional options to be passed to the local SSH/SCP client")
 	flagset.StringArrayVar(&opts.AdditionalSSHLocalOptions, additionalLocalOpts, opts.AdditionalSSHLocalOptions,
-		"Deprecated: use --ssh-opts instead")
+		"Deprecated: pass additional options to the local SSH/SCP client after --")
 	flagset.BoolVar(&opts.WrapLocalSSH, wrapLocalSSHFlag, opts.WrapLocalSSH,
 		"Deprecated: local SSH/SCP client is always used")
 }
@@ -45,7 +43,7 @@ func WarnDeprecatedSSHFlags(cmd *cobra.Command) {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: --%s is deprecated and has no effect; local SSH/SCP client is always used.\n", wrapLocalSSHFlag)
 	}
 	if cmd.Flags().Changed(additionalLocalOpts) {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: --%s is deprecated; use --%s instead.\n", additionalLocalOpts, additionalOpts)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: --%s is deprecated; pass additional options to the local SSH/SCP client after --.\n", additionalLocalOpts)
 	}
 }
 
