@@ -15,6 +15,10 @@
 name: E2E Nightly
 
 on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+    branches:
+      - feat/pm
   workflow_dispatch:
 
 concurrency:
@@ -27,6 +31,7 @@ defaults:
 
 jobs:
   cleanup-nested-clusters:
+    if: github.event_name != 'pull_request'
     name: Cleanup nested clusters
     runs-on: ubuntu-latest
     steps:
@@ -48,6 +53,7 @@ jobs:
         run: bash .github/scripts/bash/e2e/cleanup-nightly-resources.sh
 
   power-off-vms-for-nested:
+    if: github.event_name != 'pull_request'
     name: Power off VMs for nested clusters
     needs: cleanup-nested-clusters
     runs-on: ubuntu-latest
@@ -67,7 +73,7 @@ jobs:
 
   set-vars:
     name: Set vars
-    needs: power-off-vms-for-nested
+    # needs: power-off-vms-for-nested
     runs-on: ubuntu-latest
     outputs:
       date_start: ${{ steps.vars.outputs.date_start }}
@@ -90,7 +96,7 @@ jobs:
       nested_storageclass_name: nested-thin-r1
       nested_cluster_network_name: cn-4006-for-e2e-test
       branch: main
-      virtualization_tag: main
+      virtualization_tag: pr2088
       deckhouse_channel: alpha
       default_user: cloud
       go_version: "1.25.10"
@@ -108,41 +114,11 @@ jobs:
       BOOTSTRAP_DEV_PROXY: ${{ secrets.BOOTSTRAP_DEV_PROXY }}
       E2E_ARTIFACTS_GPG_PASSPHRASE: ${{ secrets.E2E_ARTIFACTS_GPG_PASSPHRASE }}
 
-  e2e-nfs:
-    name: E2E Pipeline (NFS)
-    needs:
-      - set-vars
-    uses: ./.github/workflows/e2e-nightly-reusable-pipeline.yml
-    with:
-      storage_type: nfs
-      pipeline_job_name: "E2E Pipeline (NFS)"
-      nested_storageclass_name: nfs
-      nested_cluster_network_name: cn-4006-for-e2e-test
-      branch: main
-      virtualization_tag: main
-      deckhouse_channel: alpha
-      default_user: cloud
-      go_version: "1.24.13"
-      e2e_timeout: "3.5h"
-      date_start: ${{ needs.set-vars.outputs.date_start }}
-      randuuid4c: ${{ needs.set-vars.outputs.randuuid4c }}
-      cluster_config_workers_memory: "9Gi"
-      cluster_config_additional_disk_size: "50Gi"
-      cluster_config_k8s_version: "Automatic"
-      apt_mirror_enabled: true
-    secrets:
-      DEV_REGISTRY_DOCKER_CFG: ${{ secrets.DEV_REGISTRY_DOCKER_CFG }}
-      VIRT_E2E_NIGHTLY_SA_TOKEN: ${{ secrets.VIRT_E2E_NIGHTLY_SA_TOKEN }}
-      PROD_IO_REGISTRY_DOCKER_CFG: ${{ secrets.PROD_IO_REGISTRY_DOCKER_CFG }}
-      BOOTSTRAP_DEV_PROXY: ${{ secrets.BOOTSTRAP_DEV_PROXY }}
-      E2E_ARTIFACTS_GPG_PASSPHRASE: ${{ secrets.E2E_ARTIFACTS_GPG_PASSPHRASE }}
-
   report-to-channel:
     runs-on: ubuntu-latest
     name: End-to-End tests report
     needs:
       - e2e-replicated
-      - e2e-nfs
     if: ${{ always()}}
     steps:
       - uses: actions/checkout@v6
@@ -177,9 +153,9 @@ jobs:
         id: render-report
         uses: actions/github-script@v7
         env:
-          EXPECTED_STORAGE_TYPES: '["replicated","nfs"]'
+          EXPECTED_STORAGE_TYPES: '["replicated"]'
           LOOP_API_BASE_URL: ${{ secrets.LOOP_API_BASE_URL }}
-          LOOP_CHANNEL_ID: ${{ secrets.LOOP_CHANNEL_ID }}
+          LOOP_CHANNEL_ID: ${{ secrets.LOOP_TEST_CHANNEL_ID }}
           LOOP_TOKEN: ${{ secrets.LOOP_TOKEN }}
         with:
           script: |
