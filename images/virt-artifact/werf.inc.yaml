@@ -34,6 +34,7 @@ packages:
 - glib2 glib2-devel
 - libtirpc libtirpc-devel libmd libmd-devel util-linux util-linux-devel
 - pcre2 pcre2-devel
+- openssl openssl-devel
 - libvirt libvirt-devel
 {{- end -}}
 
