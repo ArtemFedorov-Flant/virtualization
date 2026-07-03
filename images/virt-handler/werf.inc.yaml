@@ -59,16 +59,14 @@ imageSpec:
 ---
 {{- $name := print .ImageName "-dependencies" -}}
 {{- define "$name" -}}
-# nftables/libjansson4/libnftnl are not yet available as pm packages in
+# nftables and jansson are not yet available as pm packages in
 # container-factory; imported below from the DVP packages/* wrappers.
 # TODO(container-base): build nftables + jansson as pm packages.
 develPackages:
 - nftables
 - libjansson4
-- libnftnl
-- libmnl
 packages:
-- xorriso acl attr
+- xorriso acl attr libnftnl libmnl
 - gnu-glibc pcre2 libselinux
 - libaio libaudit libcap-ng numactl
 - linux-pam libunistring gmp gnutls nettle libidn2 p11-kit libtasn1
@@ -108,6 +106,9 @@ shell:
 
   setup:
   - |
+    echo "Rebuild ld.so.cache so binaries without RUNPATH (e.g. node-labeller) find libs in both /usr/lib and /usr/lib64"
+    /relocate/lib64/ld-linux-x86-64.so.2 --library-path /relocate/lib64:/relocate/usr/lib:/relocate/usr/lib64 /relocate/sbin/ldconfig -r /relocate
+
     mkdir -p /relocate/etc /relocate/root
     echo "root:x:0:0:root:/root:/bin/bash" >> /relocate/etc/passwd
     echo "root:x:0:" >> /relocate/etc/group

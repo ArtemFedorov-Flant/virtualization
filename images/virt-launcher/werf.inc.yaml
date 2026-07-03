@@ -186,6 +186,9 @@ shell:
     mkdir -p /relocate/{etc,root}
     mkdir -p /relocate/var/{log/libvirt/qemu,log/swtpm/libvirt/qemu,lib/libvirt/qemu,run/libvirt/qemu,lib/swtpm-localca,lib/libvirt/swtpm}
 
+    echo "Rebuild ld.so.cache so binaries without RUNPATH (e.g. node-labeller) find libs in both /usr/lib and /usr/lib64"
+    /relocate/lib64/ld-linux-x86-64.so.2 --library-path /relocate/lib64:/relocate/usr/lib:/relocate/usr/lib64 /relocate/sbin/ldconfig -r /relocate
+
   setup:
   - |
     echo "root:x:0:0:root:/root:/bin/bash" >> /relocate/etc/passwd
