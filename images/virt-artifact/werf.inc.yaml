@@ -25,6 +25,7 @@ shell:
 {{- $name := print .ImageName "-dependencies" -}}
 {{- define "$name" -}}
 packages:
+- git
 - pkgconf
 - libmnl
 - ncurses
