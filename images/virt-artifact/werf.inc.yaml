@@ -25,14 +25,15 @@ shell:
 {{- $name := print .ImageName "-dependencies" -}}
 {{- define "$name" -}}
 packages:
-- libmnl
-- ncurses
-- curl
-- libxml2 libnl libssh numactl json-c libbsd glib2
-- libtirpc libmd util-linux
-- pcre2
-- gnu-glibc
-- libvirt
+- libmnl libmnl-devel
+- ncurses ncurses-devel
+- curl curl-devel
+- libxml2 libxml2-devel libnl libnl-devel libssh libssh-devel
+- numactl numactl-devel json-c json-c-devel libbsd libbsd-devel
+- glib2 glib2-devel
+- libtirpc libtirpc-devel libmd libmd-devel util-linux util-linux-devel
+- pcre2 pcre2-devel
+- libvirt libvirt-devel
 {{- end -}}
 
 {{ $builderDependencies := include "$name" . | fromYaml }}
@@ -52,16 +53,10 @@ import:
   add: /src/kubevirt
   to: /kubevirt
   before: install
-{{- include "importPackageImages" (list . $builderDependencies.packages "install") -}}
 shell:
   install:
   - |
-    # Install packages
-    PKGS="{{ $builderDependencies.packages | join " " }}"
-    for pkg in $PKGS; do
-      cp -a /$pkg/. /
-      rm -rf /$pkg
-    done
+    pm install {{ $builderDependencies.packages | join " " }} -d /
   - |
     export GOPROXY=$(cat /run/secrets/GOPROXY)
     cd /kubevirt
