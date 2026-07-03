@@ -258,7 +258,7 @@ secrets:
 shell:
   install:
   - |
-    pm install pkgconf libvirt libvirt-devel glib2 glib2-devel openssl openssl-devel libssh libssh-devel -d /
+    pm install pkgconf libvirt libvirt-devel glib2 glib2-devel openssl libssh -d /
   - mkdir -p /binaries
   - export GOPROXY=$(cat /run/secrets/GOPROXY)
   - export CGO_ENABLED=1

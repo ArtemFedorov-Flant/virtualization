@@ -26,15 +26,15 @@ shell:
 {{- define "$name" -}}
 packages:
 - pkgconf
-- libmnl libmnl-devel
-- ncurses ncurses-devel
-- curl curl-devel
-- libxml2 libxml2-devel libnl libnl-devel libssh libssh-devel
-- numactl numactl-devel json-c json-c-devel libbsd libbsd-devel
+- libmnl
+- ncurses
+- curl
+- libxml2 libnl libssh
+- numactl json-c libbsd
 - glib2 glib2-devel
-- libtirpc libtirpc-devel libmd libmd-devel util-linux util-linux-devel
-- pcre2 pcre2-devel
-- openssl openssl-devel
+- libtirpc libmd util-linux
+- pcre2
+- openssl
 - libvirt libvirt-devel
 {{- end -}}
 
