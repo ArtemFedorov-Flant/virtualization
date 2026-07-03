@@ -225,8 +225,12 @@ shell:
     ln -s var/run run
 
   - |
-    /relocate/usr/sbin/setcap cap_net_bind_service=+ep /relocate/usr/bin/virt-launcher-monitor
-    /relocate/usr/sbin/setcap cap_net_bind_service=+ep /relocate/usr/bin/tini
+    # setcap ships in the libcap pm package under /relocate; the distroless
+    # builder has no glibc in system paths, so run it through the interpreter
+    # and libraries from /relocate.
+    SETCAP="/relocate/lib64/ld-linux-x86-64.so.2 --library-path /relocate/lib64:/relocate/usr/lib:/relocate/usr/lib64 /relocate/usr/sbin/setcap"
+    $SETCAP cap_net_bind_service=+ep /relocate/usr/bin/virt-launcher-monitor
+    $SETCAP cap_net_bind_service=+ep /relocate/usr/bin/tini
 
   # /etc/libvirt-init will be copied back into /etc/libvirt at runtime. This is necessary because we configure libvirt to mount /etc/libvirt and set readOnlyRootFilesystem for other directories.
   # DO NOT REMOVE. node-labeler.sh uses /etc/libvirt.
