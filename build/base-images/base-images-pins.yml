@@ -11,3 +11,4 @@ fromContainerFactory:
   # provided by container-factory instead of the deckhouse_images build.
   - builder/golang-alt-1.25
   - builder/distroless
+  - builder/golang-debian-1.25
