@@ -28,6 +28,7 @@ packages:
 - libaio libaudit libcap-ng numactl
 - zstd libnbd
 - nbdkit libbsd linux-pam
+- gnu-glibc
 {{- end -}}
 
 {{ $cdiImporterDependencies := include "cdi-importer-deps" . | fromYaml }}
@@ -50,4 +51,7 @@ import:
   before: install
 shell:
   install:
-  - pm install {{ $cdiImporterDependencies.packages | join " " }} -d /relocate
+  - |
+    pm install {{ $cdiImporterDependencies.packages | join " " }} -d /relocate
+    echo "Rebuild ld.so.cache so binaries without RUNPATH (cdi-importer -> libnbd) find libs in /usr/lib and /usr/lib64"
+    /relocate/lib64/ld-linux-x86-64.so.2 --library-path /relocate/lib64:/relocate/usr/lib:/relocate/usr/lib64 /relocate/sbin/ldconfig -r /relocate
