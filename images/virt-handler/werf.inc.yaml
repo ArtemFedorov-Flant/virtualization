@@ -59,14 +59,8 @@ imageSpec:
 ---
 {{- $name := print .ImageName "-dependencies" -}}
 {{- define "$name" -}}
-# nftables and jansson are not yet available as pm packages in
-# container-factory; imported below from the DVP packages/* wrappers.
-# TODO(container-base): build nftables + jansson as pm packages.
-develPackages:
-- nftables
-- libjansson4
 packages:
-- xorriso acl attr libnftnl libmnl
+- xorriso acl attr libnftnl libmnl nftables jansson
 - gnu-glibc pcre2 libselinux
 - libaio libaudit libcap-ng numactl
 - linux-pam libunistring gmp gnutls nettle libidn2 p11-kit libtasn1
@@ -87,7 +81,6 @@ import:
   includePaths:
   - bin/mount
   - bin/umount
-{{- include "importPackageImages" (list . $builderDependencies.develPackages "install") -}}
 - image: {{ .ModuleNamePrefix }}qemu
   add: /qemu-img
   to: /relocate
@@ -97,12 +90,6 @@ shell:
   - |
     echo "Install packages into /relocate"
     pm install {{ $builderDependencies.packages | join " " }} -d /relocate
-
-    echo "Copy nft tooling (not yet available as pm packages) into /relocate"
-    for pkg in {{ $builderDependencies.develPackages | join " " }}; do
-      cp -a /$pkg/. /relocate/
-      rm -rf /$pkg
-    done
 
   setup:
   - |
