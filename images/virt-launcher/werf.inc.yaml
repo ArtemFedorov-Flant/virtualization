@@ -185,9 +185,7 @@ shell:
     echo "Create runtime folder hierarchy"
     mkdir -p /relocate/{etc,root}
     mkdir -p /relocate/var/{log/libvirt/qemu,log/swtpm/libvirt/qemu,lib/libvirt/qemu,run/libvirt/qemu,lib/swtpm-localca,lib/libvirt/swtpm}
-
-    echo "Rebuild ld.so.cache so binaries without RUNPATH (e.g. node-labeller) find libs in both /usr/lib and /usr/lib64"
-    /relocate/lib64/ld-linux-x86-64.so.2 --library-path /relocate/lib64:/relocate/usr/lib:/relocate/usr/lib64 /relocate/sbin/ldconfig -r /relocate
+  {{- include "rebuild relocate ld cache" . | nindent 2 }}
 
   setup:
   - |
@@ -228,9 +226,6 @@ shell:
     ln -s var/run run
 
   - |
-    # setcap ships in the libcap pm package under /relocate; the distroless
-    # builder has no glibc in system paths, so run it through the interpreter
-    # and libraries from /relocate.
     SETCAP="/relocate/lib64/ld-linux-x86-64.so.2 --library-path /relocate/lib64:/relocate/usr/lib:/relocate/usr/lib64 /relocate/usr/sbin/setcap"
     $SETCAP cap_net_bind_service=+ep /relocate/usr/bin/virt-launcher-monitor
     $SETCAP cap_net_bind_service=+ep /relocate/usr/bin/tini

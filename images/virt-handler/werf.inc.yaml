@@ -92,10 +92,8 @@ shell:
     pm install {{ $builderDependencies.packages | join " " }} -d /relocate
 
   setup:
+  {{- include "rebuild relocate ld cache" . | nindent 2 }}
   - |
-    echo "Rebuild ld.so.cache so binaries without RUNPATH (e.g. node-labeller) find libs in both /usr/lib and /usr/lib64"
-    /relocate/lib64/ld-linux-x86-64.so.2 --library-path /relocate/lib64:/relocate/usr/lib:/relocate/usr/lib64 /relocate/sbin/ldconfig -r /relocate
-
     mkdir -p /relocate/etc /relocate/root
     echo "root:x:0:0:root:/root:/bin/bash" >> /relocate/etc/passwd
     echo "root:x:0:" >> /relocate/etc/group

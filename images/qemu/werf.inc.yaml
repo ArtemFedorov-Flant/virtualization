@@ -4,5 +4,13 @@ final: false
 fromImage: builder/distroless
 shell:
   install:
-    - pm install qemu -d /qemu-img
-    - pm install ncurses -d /qemu-img
+    - pm install -1 qemu -d /qemu-img
+    - |
+      pm install \
+        glib2 zlib curl udev libfdt gnutls numactl libblkio libcapstone lzo \
+        libcap-ng libaio multipath-tools libseccomp rdma-core liburing \
+        libselinux libxkbcommon libpng pixman cyrus-sasl snappy libusb \
+        pulseaudio libepoxy libslirp zstd librbd \
+        gnu-gcc-lib libstdc++ \
+        ncurses \
+        -d /qemu-img
